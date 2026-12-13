@@ -26,6 +26,8 @@ class FakeSupabaseProductClient {
   public insertedPayload?: unknown;
   public orderedColumn?: string;
   public orderOptions?: unknown;
+  public orderCalls: Array<[string, unknown]> = [];
+  public ranges: Array<[number, number]> = [];
   public selectedColumns?: string;
   public updatedPayload?: unknown;
   public whereColumn?: string;
@@ -79,8 +81,20 @@ class FakeSupabaseProductClient {
           order: (column: "name", options: { ascending: true }) => {
             this.orderedColumn = column;
             this.orderOptions = options;
+            this.orderCalls.push([column, options]);
 
-            return Promise.resolve(this.listResponse);
+            return {
+              order: (idColumn: "id", idOptions: { ascending: true }) => {
+                this.orderCalls.push([idColumn, idOptions]);
+
+                return {
+                  range: async (from: number, to: number) => {
+                    this.ranges.push([from, to]);
+                    return this.listResponse;
+                  },
+                };
+              },
+            };
           },
         };
       },
@@ -406,6 +420,11 @@ describe("SupabaseProductRepository", () => {
     );
     expect(supabaseClient.orderedColumn).toBe("name");
     expect(supabaseClient.orderOptions).toEqual({ ascending: true });
+    expect(supabaseClient.orderCalls).toEqual([
+      ["name", { ascending: true }],
+      ["id", { ascending: true }],
+    ]);
+    expect(supabaseClient.ranges).toEqual([[0, 999]]);
     expect(result.success).toBe(true);
 
     if (result.success) {
@@ -433,6 +452,54 @@ describe("SupabaseProductRepository", () => {
       error: "unknown",
       success: false,
     });
+  });
+
+  it("loads every product page with stable name and id ordering", async () => {
+    const rows = Array.from({ length: 1001 }, (_, index) => ({
+      description: null,
+      id: `product-${index.toString().padStart(4, "0")}`,
+      is_active: true,
+      name: "Produto repetido",
+      price_in_cents: 1000,
+      sku: null,
+    }));
+    const orderCalls: Array<[string, unknown]> = [];
+    const ranges: Array<[number, number]> = [];
+    const query = {
+      order(column: string, options: unknown) {
+        orderCalls.push([column, options]);
+        return query;
+      },
+      async range(from: number, to: number) {
+        ranges.push([from, to]);
+        return { data: rows.slice(from, to + 1), error: null };
+      },
+    };
+    const client = {
+      from: (table: string) => {
+        expect(table).toBe("products");
+        return { select: () => query };
+      },
+    };
+    const repository = new SupabaseProductRepository(client as never);
+
+    const result = await repository.list();
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.products).toHaveLength(1001);
+      expect(result.products.at(-1)?.id).toBe("product-1000");
+    }
+    expect(ranges).toEqual([
+      [0, 999],
+      [1000, 1999],
+    ]);
+    expect(orderCalls).toEqual([
+      ["name", { ascending: true }],
+      ["id", { ascending: true }],
+      ["name", { ascending: true }],
+      ["id", { ascending: true }],
+    ]);
   });
 });
 

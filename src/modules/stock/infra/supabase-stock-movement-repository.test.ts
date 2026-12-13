@@ -287,7 +287,201 @@ describe("SupabaseStockMovementRepository", () => {
 
     await expect(repository.listByProductId("product-1")).resolves.toEqual([]);
   });
+
+  it("loads every stock balance page in stable product order", async () => {
+    const rows = Array.from({ length: 1001 }, (_, index) => ({
+      product_id: `product-${index.toString().padStart(4, "0")}`,
+      quantity_on_hand: index,
+    }));
+    const calls: unknown[][] = [];
+    const query = {
+      order(column: string, options: unknown) {
+        calls.push(["order", column, options]);
+        return query;
+      },
+      async range(from: number, to: number) {
+        calls.push(["range", from, to]);
+        return { data: rows.slice(from, to + 1), error: null };
+      },
+    };
+    const client = {
+      from(table: string) {
+        calls.push(["from", table]);
+        return { select: () => query };
+      },
+    };
+    const repository = new SupabaseStockMovementRepository(client as never);
+
+    const result = await repository.listBalances();
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.balances).toHaveLength(1001);
+      expect(result.balances.at(-1)).toEqual({
+        productId: "product-1000",
+        quantityOnHand: 1000,
+      });
+    }
+    expect(calls.filter(([method]) => method === "range")).toEqual([
+      ["range", 0, 999],
+      ["range", 1000, 1999],
+    ]);
+    expect(calls.filter(([method]) => method === "order")).toEqual([
+      ["order", "product_id", { ascending: true }],
+      ["order", "product_id", { ascending: true }],
+    ]);
+  });
+
+  it("returns confirmed zero only when a product has no balance row", async () => {
+    const client = createBalanceLookupClient({ data: null, error: null });
+    const repository = new SupabaseStockMovementRepository(client as never);
+
+    await expect(
+      repository.findBalanceByProductId("product-without-movements"),
+    ).resolves.toEqual({ balance: 0, success: true });
+    expect(client.calls).toContainEqual([
+      "eq",
+      "product_id",
+      "product-without-movements",
+    ]);
+  });
+
+  it("does not turn a balance read error into zero", async () => {
+    const client = createBalanceLookupClient({
+      data: null,
+      error: { message: "offline" },
+    });
+    const repository = new SupabaseStockMovementRepository(client as never);
+
+    await expect(
+      repository.findBalanceByProductId("product-1"),
+    ).resolves.toEqual({ error: "unknown", success: false });
+  });
+
+  it("filters and paginates movement history with an exact count", async () => {
+    const calls: unknown[][] = [];
+    const row = {
+      created_at: "2026-06-10T12:00:00.000Z",
+      id: "movement-1",
+      product_id: "product-1",
+      quantity_change: -2,
+      sale_id: "sale-1",
+      type: "sale" as const,
+    };
+    const query = {
+      eq(column: string, value: string) {
+        calls.push(["eq", column, value]);
+        return query;
+      },
+      order(column: string, options: unknown) {
+        calls.push(["order", column, options]);
+        return query;
+      },
+      async range(from: number, to: number) {
+        calls.push(["range", from, to]);
+        return { count: 37, data: [row], error: null };
+      },
+    };
+    const client = {
+      from(table: string) {
+        calls.push(["from", table]);
+        return {
+          select(columns: string, options: unknown) {
+            calls.push(["select", columns, options]);
+            return query;
+          },
+        };
+      },
+    };
+    const repository = new SupabaseStockMovementRepository(client as never);
+
+    await expect(
+      repository.listPage({ page: 2, pageSize: 10, type: "sale" }),
+    ).resolves.toEqual({
+      movements: [
+        {
+          createdAt: new Date("2026-06-10T12:00:00.000Z"),
+          id: "movement-1",
+          productId: "product-1",
+          quantityChange: -2,
+          saleId: "sale-1",
+          type: "sale",
+        },
+      ],
+      page: 2,
+      pageSize: 10,
+      success: true,
+      totalCount: 37,
+    });
+    expect(calls).toEqual([
+      ["from", "stock_movements"],
+      [
+        "select",
+        "id,product_id,type,quantity_change,sale_id,created_at",
+        { count: "exact" },
+      ],
+      ["eq", "type", "sale"],
+      ["order", "created_at", { ascending: false }],
+      ["order", "id", { ascending: false }],
+      ["range", 10, 19],
+    ]);
+  });
+
+  it("records adjustments through the atomic RPC", async () => {
+    const calls: unknown[][] = [];
+    const movement = createMovement({
+      quantityChange: -2,
+      type: "manual_adjustment",
+    });
+    const client = {
+      async rpc(functionName: string, payload: unknown) {
+        calls.push([functionName, payload]);
+        return { data: movement.id, error: null };
+      },
+    };
+    const repository = new SupabaseStockMovementRepository(client as never);
+
+    await expect(repository.recordAdjustment(movement)).resolves.toEqual({
+      movement,
+      success: true,
+    });
+    expect(calls).toEqual([
+      [
+        "record_stock_adjustment_v1",
+        {
+          p_movement_id: "movement-1",
+          p_product_id: "product-1",
+          p_quantity_change: -2,
+          p_type: "manual_adjustment",
+        },
+      ],
+    ]);
+  });
 });
+
+function createBalanceLookupClient(response: {
+  data: { product_id: string; quantity_on_hand: number } | null;
+  error: { message: string } | null;
+}) {
+  const calls: unknown[][] = [];
+  return {
+    calls,
+    from(table: string) {
+      calls.push(["from", table]);
+      return {
+        select(columns: string) {
+          calls.push(["select", columns]);
+          return {
+            eq(column: string, value: string) {
+              calls.push(["eq", column, value]);
+              return { maybeSingle: async () => response };
+            },
+          };
+        },
+      };
+    },
+  };
+}
 
 function createMovement(overrides: Partial<StockMovement> = {}): StockMovement {
   return {

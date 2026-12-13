@@ -1,5 +1,15 @@
+import { z } from "zod";
+
 import type {
+  FindStockBalanceResult,
+  ListStockBalancesResult,
+  ListStockMovementsPageResult,
   SaveStockMovementResult,
+  StockAdjustmentRepository,
+  StockBalance,
+  StockBalanceRepository,
+  StockMovementHistoryRepository,
+  StockMovementPageInput,
   StockMovementRepository,
 } from "../application/stock-movement-repository";
 import type {
@@ -7,14 +17,29 @@ import type {
   StockMovementType,
 } from "../domain/stock-movement";
 
-type SupabaseStockMovementRow = {
-  created_at: string;
-  id: string;
-  product_id: string;
-  quantity_change: number;
-  sale_id: string | null;
-  type: StockMovementType;
-};
+const stockMovementTypeSchema = z.enum([
+  "initial_adjustment",
+  "manual_adjustment",
+  "sale",
+  "sale_cancellation",
+]);
+
+const stockMovementRowSchema = z.object({
+  created_at: z.iso.datetime({ offset: true }),
+  id: z.string().min(1),
+  product_id: z.string().min(1),
+  quantity_change: z.number().int().safe(),
+  sale_id: z.string().nullable(),
+  type: stockMovementTypeSchema,
+});
+
+const stockBalanceRowSchema = z.object({
+  product_id: z.string().min(1),
+  quantity_on_hand: z.number().int().safe(),
+});
+
+type SupabaseStockMovementRow = z.infer<typeof stockMovementRowSchema>;
+type SupabaseStockBalanceRow = z.infer<typeof stockBalanceRowSchema>;
 
 type SupabaseStockMovementInsert = {
   created_at: string;
@@ -39,6 +64,78 @@ type SupabaseStockMovementListResult = PromiseLike<{
   data: SupabaseStockMovementRow[] | null;
   error: SupabaseError | null;
 }>;
+
+type SupabaseStockBalanceResult = PromiseLike<{
+  data: SupabaseStockBalanceRow | null;
+  error: SupabaseError | null;
+}>;
+
+type SupabaseStockBalanceListResult = PromiseLike<{
+  data: SupabaseStockBalanceRow[] | null;
+  error: SupabaseError | null;
+}>;
+
+type SupabaseStockMovementPageResult = PromiseLike<{
+  count: number | null;
+  data: SupabaseStockMovementRow[] | null;
+  error: SupabaseError | null;
+}>;
+
+type SupabaseRpcResult = PromiseLike<{
+  data: string | null;
+  error: SupabaseError | null;
+}>;
+
+type SupabaseStockBalanceQuery = {
+  eq(
+    column: "product_id",
+    value: string,
+  ): {
+    maybeSingle(): SupabaseStockBalanceResult;
+  };
+  order(
+    column: "product_id",
+    options: { ascending: true },
+  ): {
+    range(from: number, to: number): SupabaseStockBalanceListResult;
+  };
+};
+
+type SupabaseStockBalanceClient = {
+  from(table: "stock_balances"): {
+    select(columns: string): SupabaseStockBalanceQuery;
+  };
+};
+
+type SupabaseStockMovementPageQuery = {
+  eq(column: "type", value: StockMovementType): SupabaseStockMovementPageQuery;
+  order(
+    column: "created_at" | "id",
+    options: { ascending: false },
+  ): SupabaseStockMovementPageQuery;
+  range(from: number, to: number): SupabaseStockMovementPageResult;
+};
+
+type SupabaseStockMovementPageClient = {
+  from(table: "stock_movements"): {
+    select(
+      columns: string,
+      options: { count: "exact" },
+    ): SupabaseStockMovementPageQuery;
+  };
+};
+
+type SupabaseStockAdjustmentClient = {
+  rpc(
+    functionName: "record_stock_adjustment_v1",
+    payload: {
+      p_movement_id: string;
+      p_product_id: string;
+      p_quantity_change: number;
+      p_type: StockMovementType;
+    },
+  ): SupabaseRpcResult;
+};
 
 export type SupabaseStockMovementClient = {
   from(table: "stock_movements"): {
@@ -68,8 +165,124 @@ export type SupabaseStockMovementClient = {
 const stockMovementColumns =
   "id,product_id,type,quantity_change,sale_id,created_at" as const;
 
-export class SupabaseStockMovementRepository implements StockMovementRepository {
+export class SupabaseStockMovementRepository
+  implements
+    StockMovementRepository,
+    StockBalanceRepository,
+    StockMovementHistoryRepository,
+    StockAdjustmentRepository
+{
   constructor(private readonly supabaseClient: SupabaseStockMovementClient) {}
+
+  async listBalances(): Promise<ListStockBalancesResult> {
+    const balances: StockBalance[] = [];
+    const batchSize = 1000;
+    const balanceClient = this
+      .supabaseClient as unknown as SupabaseStockBalanceClient;
+
+    for (let start = 0; ; start += batchSize) {
+      const response = await balanceClient
+        .from("stock_balances")
+        .select("product_id,quantity_on_hand")
+        .order("product_id", { ascending: true })
+        .range(start, start + batchSize - 1);
+      const parsedBalances = z
+        .array(stockBalanceRowSchema)
+        .safeParse(response.data);
+
+      if (response.error || !parsedBalances.success) {
+        return { error: "unknown", success: false };
+      }
+
+      balances.push(
+        ...parsedBalances.data.map((row) => ({
+          productId: row.product_id,
+          quantityOnHand: row.quantity_on_hand,
+        })),
+      );
+      if (parsedBalances.data.length < batchSize) break;
+    }
+
+    return { balances, success: true };
+  }
+
+  async findBalanceByProductId(
+    productId: string,
+  ): Promise<FindStockBalanceResult> {
+    const balanceClient = this
+      .supabaseClient as unknown as SupabaseStockBalanceClient;
+    const response = await balanceClient
+      .from("stock_balances")
+      .select("product_id,quantity_on_hand")
+      .eq("product_id", productId)
+      .maybeSingle();
+
+    if (response.error) return { error: "unknown", success: false };
+    if (!response.data) return { balance: 0, success: true };
+
+    const parsedBalance = stockBalanceRowSchema.safeParse(response.data);
+    if (!parsedBalance.success) return { error: "unknown", success: false };
+
+    return {
+      balance: parsedBalance.data.quantity_on_hand,
+      success: true,
+    };
+  }
+
+  async listPage(
+    input: StockMovementPageInput,
+  ): Promise<ListStockMovementsPageResult> {
+    const pageClient = this
+      .supabaseClient as unknown as SupabaseStockMovementPageClient;
+    let query = pageClient
+      .from("stock_movements")
+      .select(stockMovementColumns, { count: "exact" });
+    if (input.type) query = query.eq("type", input.type);
+    const start = (input.page - 1) * input.pageSize;
+    const response = await query
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(start, start + input.pageSize - 1);
+    const parsedMovements = z
+      .array(stockMovementRowSchema)
+      .safeParse(response.data);
+
+    if (
+      response.error ||
+      !parsedMovements.success ||
+      response.count === null ||
+      !Number.isSafeInteger(response.count)
+    ) {
+      return { error: "unknown", success: false };
+    }
+
+    return {
+      movements: parsedMovements.data.map(toStockMovement),
+      page: input.page,
+      pageSize: input.pageSize,
+      success: true,
+      totalCount: response.count,
+    };
+  }
+
+  async recordAdjustment(
+    movement: StockMovement,
+  ): Promise<SaveStockMovementResult> {
+    const adjustmentClient = this
+      .supabaseClient as unknown as SupabaseStockAdjustmentClient;
+    const response = await adjustmentClient.rpc("record_stock_adjustment_v1", {
+      p_movement_id: movement.id,
+      p_product_id: movement.productId,
+      p_quantity_change: movement.quantityChange,
+      p_type: movement.type,
+    });
+
+    if (response.error || response.data !== movement.id) {
+      return { error: "unknown", success: false };
+    }
+
+    return { movement, success: true };
+  }
 
   async listAll(): Promise<StockMovement[]> {
     const { data, error } = await this.supabaseClient
@@ -81,7 +294,10 @@ export class SupabaseStockMovementRepository implements StockMovementRepository 
       return [];
     }
 
-    return data.map(toStockMovement);
+    const parsedMovements = z.array(stockMovementRowSchema).safeParse(data);
+    if (!parsedMovements.success) return [];
+
+    return parsedMovements.data.map(toStockMovement);
   }
 
   async listByProductId(productId: string): Promise<StockMovement[]> {
@@ -95,7 +311,10 @@ export class SupabaseStockMovementRepository implements StockMovementRepository 
       return [];
     }
 
-    return data.map(toStockMovement);
+    const parsedMovements = z.array(stockMovementRowSchema).safeParse(data);
+    if (!parsedMovements.success) return [];
+
+    return parsedMovements.data.map(toStockMovement);
   }
 
   async save(movement: StockMovement): Promise<SaveStockMovementResult> {
@@ -112,8 +331,16 @@ export class SupabaseStockMovementRepository implements StockMovementRepository 
       };
     }
 
+    const parsedMovement = stockMovementRowSchema.safeParse(data);
+    if (!parsedMovement.success) {
+      return {
+        error: "unknown",
+        success: false,
+      };
+    }
+
     return {
-      movement: toStockMovement(data),
+      movement: toStockMovement(parsedMovement.data),
       success: true,
     };
   }
