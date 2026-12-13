@@ -1,12 +1,12 @@
-import {
-  applyStockMovement,
-  calculateStockBalance,
-} from "../domain/stock-balance";
+import { applyStockMovement } from "../domain/stock-balance";
 import {
   createStockMovement,
   type StockMovement,
 } from "../domain/stock-movement";
-import type { StockMovementRepository } from "./stock-movement-repository";
+import type {
+  StockAdjustmentRepository,
+  StockBalanceRepository,
+} from "./stock-movement-repository";
 import { adjustInitialStockSchema } from "./stock-validation";
 
 export type StockMovementIdGenerator = () => string;
@@ -27,7 +27,7 @@ export type AdjustInitialStockUseCaseResult =
 type AdjustInitialStockUseCaseDependencies = {
   generateStockMovementId: StockMovementIdGenerator;
   getCurrentDate: StockMovementDateProvider;
-  stockMovementRepository: StockMovementRepository;
+  stockMovementRepository: StockBalanceRepository & StockAdjustmentRepository;
 };
 
 export async function adjustInitialStockUseCase(
@@ -48,11 +48,17 @@ export async function adjustInitialStockUseCase(
     };
   }
 
-  const currentMovements =
-    await dependencies.stockMovementRepository.listByProductId(
+  const currentBalanceResult =
+    await dependencies.stockMovementRepository.findBalanceByProductId(
       parsedInput.data.productId,
     );
-  const currentQuantityOnHand = calculateStockBalance(currentMovements);
+
+  if (!currentBalanceResult.success) {
+    return {
+      formError: "Nao foi possivel confirmar o saldo do produto.",
+      success: false,
+    };
+  }
   const movementResult = createStockMovement({
     createdAt: dependencies.getCurrentDate(),
     id: dependencies.generateStockMovementId(),
@@ -71,7 +77,7 @@ export async function adjustInitialStockUseCase(
   }
 
   const balanceResult = applyStockMovement(
-    currentQuantityOnHand,
+    currentBalanceResult.balance,
     movementResult.movement,
   );
 
@@ -82,9 +88,10 @@ export async function adjustInitialStockUseCase(
     };
   }
 
-  const saveResult = await dependencies.stockMovementRepository.save(
-    movementResult.movement,
-  );
+  const saveResult =
+    await dependencies.stockMovementRepository.recordAdjustment(
+      movementResult.movement,
+    );
 
   if (!saveResult.success) {
     return {

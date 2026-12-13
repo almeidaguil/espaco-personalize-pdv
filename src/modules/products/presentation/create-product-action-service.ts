@@ -3,7 +3,10 @@ import { z } from "zod";
 import type { CurrentUserProfileRepository } from "@/modules/auth/application/current-user-profile-repository";
 import { requireAdminUseCase } from "@/modules/auth/application/require-admin-use-case";
 import { adjustInitialStockUseCase } from "@/modules/stock/application/adjust-initial-stock-use-case";
-import type { StockMovementRepository } from "@/modules/stock/application/stock-movement-repository";
+import type {
+  StockAdjustmentRepository,
+  StockBalanceRepository,
+} from "@/modules/stock/application/stock-movement-repository";
 import { createProductUseCase } from "../application/create-product-use-case";
 import type { ProductRepository } from "../application/product-repository";
 import type { ProductActionState } from "./product-action-state";
@@ -16,7 +19,7 @@ import {
 type Dependencies = {
   currentUserProfileRepository: CurrentUserProfileRepository;
   productRepository: ProductRepository;
-  stockMovementRepository: StockMovementRepository;
+  stockMovementRepository: StockBalanceRepository & StockAdjustmentRepository;
   generateProductId: () => string;
   generateStockMovementId: () => string;
   getCurrentDate: () => Date;

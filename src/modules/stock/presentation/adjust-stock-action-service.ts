@@ -6,7 +6,10 @@ import {
   type StockMovementDateProvider,
   type StockMovementIdGenerator,
 } from "../application/adjust-stock-use-case";
-import type { StockMovementRepository } from "../application/stock-movement-repository";
+import type {
+  StockAdjustmentRepository,
+  StockBalanceRepository,
+} from "../application/stock-movement-repository";
 import type { StockAdjustmentActionState } from "./stock-adjustment-action-state";
 import { parseStockAdjustmentFormData } from "./stock-adjustment-form-data";
 
@@ -14,7 +17,7 @@ type AdjustStockActionServiceDependencies = {
   currentUserProfileRepository: CurrentUserProfileRepository;
   generateStockMovementId: StockMovementIdGenerator;
   getCurrentDate: StockMovementDateProvider;
-  stockMovementRepository: StockMovementRepository;
+  stockMovementRepository: StockBalanceRepository & StockAdjustmentRepository;
 };
 
 export async function adjustStockActionService(

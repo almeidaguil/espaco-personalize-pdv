@@ -2,8 +2,7 @@ import type { CurrentUserProfileRepository } from "@/modules/auth/application/cu
 import type { CashSessionRepository } from "@/modules/cash/application/cash-session-repository";
 import type { ProductRepository } from "@/modules/products/application/product-repository";
 import type { Product } from "@/modules/products/domain/product";
-import type { StockMovementRepository } from "@/modules/stock/application/stock-movement-repository";
-import { calculateStockBalance } from "@/modules/stock/domain/stock-balance";
+import type { StockBalanceRepository } from "@/modules/stock/application/stock-movement-repository";
 
 import {
   createSale,
@@ -36,7 +35,7 @@ type CreateSaleUseCaseDependencies = {
   getCurrentDate: SaleDateProvider;
   productRepository: ProductRepository;
   saleRepository: SaleRepository;
-  stockMovementRepository: StockMovementRepository;
+  stockMovementRepository: StockBalanceRepository;
 };
 
 export async function createSaleUseCase(
@@ -115,13 +114,19 @@ export async function createSaleUseCase(
       };
     }
 
-    const stockMovements =
-      await dependencies.stockMovementRepository.listByProductId(
+    const balanceResult =
+      await dependencies.stockMovementRepository.findBalanceByProductId(
         item.productId,
       );
-    const quantityOnHand = calculateStockBalance(stockMovements);
 
-    if (quantityOnHand < item.quantity) {
+    if (!balanceResult.success) {
+      return {
+        formError: `Nao foi possivel confirmar o estoque de ${toProductLabel(product)}.`,
+        success: false,
+      };
+    }
+
+    if (balanceResult.balance < item.quantity) {
       return {
         formError: `Estoque insuficiente para ${toProductLabel(product)}.`,
         success: false,
