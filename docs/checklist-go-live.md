@@ -11,9 +11,9 @@ evolução segue rigorosamente os checkpoints abaixo antes de ser promovida.
 
 ## Regra De Release
 
-O último release publicado é `v2.3.0`. O suporte completo a descrições de
-produtos atualiza a versão para `2.4.0`. Toda alteração de código deve respeitar
-o versionamento semântico (SemVer):
+O último release publicado é `v2.4.0`. A correção do saldo truncado no PDV e no
+estoque prepara a versão `2.4.1`. Toda alteração de código deve respeitar o
+versionamento semântico (SemVer):
 
 - **Patch (2.4.x)**: correções de bugs, ajustes de documentação ou refatorações
   sem alteração de contratos;
@@ -25,6 +25,13 @@ o versionamento semântico (SemVer):
 A tag Git e a release no GitHub só podem ser criadas após o merge em `main`,
 deploy bem-sucedido na Vercel de produção, verificação de conformidade e smoke
 test aprovado.
+
+Na `2.4.1`, a snapshot é a árvore rastreada exata do `develop` aprovado em
+staging. A branch de promoção e o commit final de `main` devem ter o mesmo
+`HEAD^{tree}`; SHA ou árvore divergente bloqueiam migration, deploy, tag e
+release. Os gates obrigatórios incluem testes unitários, lint, type-check,
+build, pgTAP, concorrência de ajuste, E2E com 1.001 movimentos, auditoria de
+saldo e smoke remoto adequado ao ambiente.
 
 **Regra mandatória de promoção:** Nenhum deploy em produção deve acontecer sem
 que a versão correspondente tenha sido previamente deployada e testada em staging.
