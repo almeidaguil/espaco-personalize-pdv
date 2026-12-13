@@ -51,6 +51,11 @@ export function createSupabaseManagementClient({
         `/projects/${assertProjectRef(projectRef)}/database/query/read-only`,
         { body: query, method: "POST" },
       ),
+    runQuery: (projectRef, query) =>
+      request(`/projects/${assertProjectRef(projectRef)}/database/query`, {
+        body: query,
+        method: "POST",
+      }),
     updateAuthConfig: (projectRef, configuration) =>
       request(`/projects/${assertProjectRef(projectRef)}/config/auth`, {
         body: configuration,

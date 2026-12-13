@@ -42,6 +42,7 @@
     "ops:verify-target": "node scripts/verify-remote-target.mjs",
     "ops:verify-staging": "node scripts/verify-remote-staging.mjs",
     "ops:verify-production": "node scripts/verify-remote-production.mjs",
+    "ops:verify-stock-balances": "node scripts/verify-stock-balances.mjs",
     "ops:rollout-staging": "node scripts/staging-rollout.mjs",
     "ops:rollout-production": "node scripts/production-rollout.mjs",
     "test:watch": "vitest",
