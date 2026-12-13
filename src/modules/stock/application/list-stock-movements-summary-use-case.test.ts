@@ -83,10 +83,13 @@ class FakeStockMovementRepository
   implements StockBalanceRepository, StockMovementHistoryRepository
 {
   public pageInput?: StockMovementPageInput;
+  public readonly pageInputs: StockMovementPageInput[] = [];
 
   constructor(
     private readonly balancesResult: ListStockBalancesResult,
-    private readonly pageResult: ListStockMovementsPageResult,
+    private readonly pageResult:
+      | ListStockMovementsPageResult
+      | ListStockMovementsPageResult[],
   ) {}
 
   async findBalanceByProductId() {
@@ -101,7 +104,12 @@ class FakeStockMovementRepository
     input: StockMovementPageInput,
   ): Promise<ListStockMovementsPageResult> {
     this.pageInput = input;
-    return this.pageResult;
+    this.pageInputs.push(input);
+    return Array.isArray(this.pageResult)
+      ? this.pageResult[
+          Math.min(this.pageInputs.length - 1, this.pageResult.length - 1)
+        ]
+      : this.pageResult;
   }
 }
 
@@ -196,6 +204,45 @@ describe("listStockMovementsSummaryUseCase", () => {
     if (result.success) {
       expect(result.movements[0]?.productLabel).toBe("Produto removido");
     }
+  });
+
+  it("clamps a movement page above the last available page", async () => {
+    const stockMovementRepository = new FakeStockMovementRepository(
+      { balances: [], success: true },
+      [
+        {
+          movements: [],
+          page: 999,
+          pageSize: 8,
+          success: true,
+          totalCount: 9,
+        },
+        {
+          movements: [createMovement({ id: "movement-last" })],
+          page: 2,
+          pageSize: 8,
+          success: true,
+          totalCount: 9,
+        },
+      ],
+    );
+
+    const result = await listStockMovementsSummaryUseCase({
+      movementPage: 999,
+      movementPageSize: 8,
+      productRepository: new FakeProductRepository([]),
+      stockMovementRepository,
+    });
+
+    expect(result).toMatchObject({
+      movementPage: 2,
+      movementTotalCount: 9,
+      success: true,
+    });
+    expect(stockMovementRepository.pageInputs).toEqual([
+      { page: 999, pageSize: 8 },
+      { page: 2, pageSize: 8 },
+    ]);
   });
 
   it("returns an error when products cannot be loaded", async () => {

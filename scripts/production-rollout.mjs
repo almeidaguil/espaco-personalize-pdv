@@ -16,6 +16,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
 import { createProductionEnvironmentFingerprint } from "./production-environment-fingerprint.mjs";
+import { readSupabaseReleaseTreeFromGit } from "./git-release-tree.mjs";
 import { loadProductionCutoverState } from "./production-cutover-state.mjs";
 import {
   loadRemoteEnvironmentManifest,
@@ -24,6 +25,7 @@ import {
 } from "./remote-environment-policy.mjs";
 import { runCliCommand } from "./run-cli-command.mjs";
 import { createSupabaseManagementClient } from "./supabase-management-client.mjs";
+import { readAndValidateStagingReleaseEvidence } from "./staging-release-evidence.mjs";
 import { createVercelManagementClient } from "./vercel-management-client.mjs";
 import { hasActiveVercelProtectionBypass } from "./vercel-protection-bypass.mjs";
 
@@ -80,8 +82,11 @@ export async function runProductionMigrationRollout({
     resolveRemoteSourceCommit(sourceRef, runCommand, currentEnvironment),
   readWorkingTreeStatus = (runCommand, currentEnvironment) =>
     resolveWorkingTreeStatus(runCommand, currentEnvironment),
+  readReleaseTree = ({ commitSha, environment, runCommand }) =>
+    readSupabaseReleaseTreeFromGit({ commitSha, environment, runCommand }),
   repoRoot = process.cwd(),
   runCommand = runCliCommand,
+  stagingEvidenceReader = readAndValidateStagingReleaseEvidence,
   tempRoot = () => mkdtemp(join(tmpdir(), "pdv-production-rollout-")),
   vercelClient = undefined,
 }) {
@@ -131,6 +136,19 @@ export async function runProductionMigrationRollout({
     runCommand,
     environment,
   });
+  const stagingEvidence =
+    options.phase === "apply-release"
+      ? await stagingEvidenceReader({
+          commitTreeSha: source.treeSha,
+          filePath: options.stagingEvidencePath,
+          migration: releaseMigration,
+          now: now(),
+          projectRef: resolveRemoteTarget(manifest, {
+            environment: "staging",
+            provider: "supabase",
+          }).projectRef,
+        })
+      : undefined;
   if (
     options.execute &&
     (options.stagingConfirmation !== stagingGateConfirmation ||
@@ -249,11 +267,27 @@ export async function runProductionMigrationRollout({
       phase: options.phase,
       projectRef: supabaseTarget.projectRef,
       ...(deployment ? { deploymentId: deployment.uid ?? deployment.id } : {}),
+      ...(stagingEvidence
+        ? {
+            stagingDeploymentId: stagingEvidence.deploymentId,
+            stagingEvidenceSha256: stagingEvidence.evidenceSha256,
+          }
+        : {}),
       ...(source.treeSha ? { treeSha: source.treeSha } : {}),
     };
   }
 
+  const releaseTree =
+    options.phase === "apply-release"
+      ? await readReleaseTree({
+          commitSha: source.commitSha,
+          environment,
+          runCommand,
+        })
+      : undefined;
+
   const bundle = await createMigrationBundle({
+    releaseTree,
     repoRoot,
     supabaseProjectRef: supabaseTarget.projectRef,
     tempRoot,
@@ -276,6 +310,12 @@ export async function runProductionMigrationRollout({
         mode: "dry-run",
         phase: options.phase,
         projectRef: supabaseTarget.projectRef,
+        ...(stagingEvidence
+          ? {
+              stagingDeploymentId: stagingEvidence.deploymentId,
+              stagingEvidenceSha256: stagingEvidence.evidenceSha256,
+            }
+          : {}),
         ...(source.treeSha ? { treeSha: source.treeSha } : {}),
       };
     }
@@ -324,6 +364,12 @@ export async function runProductionMigrationRollout({
       phase: options.phase,
       projectRef: supabaseTarget.projectRef,
       ...(deployment ? { deploymentId: deployment.uid ?? deployment.id } : {}),
+      ...(stagingEvidence
+        ? {
+            stagingDeploymentId: stagingEvidence.deploymentId,
+            stagingEvidenceSha256: stagingEvidence.evidenceSha256,
+          }
+        : {}),
       ...(source.treeSha ? { treeSha: source.treeSha } : {}),
     };
   } finally {
@@ -552,6 +598,7 @@ async function assertMigrationHistory({
 }
 
 async function createMigrationBundle({
+  releaseTree,
   repoRoot,
   supabaseProjectRef,
   tempRoot,
@@ -563,19 +610,28 @@ async function createMigrationBundle({
     const migrationsRoot = join(supabaseRoot, "migrations");
     await mkdir(migrationsRoot, { recursive: true });
     await mkdir(join(supabaseRoot, ".temp"), { recursive: true });
-    await copyFile(
-      join(repoRoot, "supabase", "config.toml"),
-      join(supabaseRoot, "config.toml"),
-    );
+    if (releaseTree) {
+      await writeFile(
+        join(supabaseRoot, "config.toml"),
+        releaseTree.configToml,
+        "utf8",
+      );
+    } else {
+      await copyFile(
+        join(repoRoot, "supabase", "config.toml"),
+        join(supabaseRoot, "config.toml"),
+      );
+    }
     await writeFile(
       join(supabaseRoot, ".temp", "project-ref"),
       supabaseProjectRef,
       "utf8",
     );
 
-    const migrationFiles = (
-      await readdir(join(repoRoot, "supabase", "migrations"))
-    )
+    const availableMigrationFiles = releaseTree
+      ? releaseTree.migrations.map(({ fileName }) => fileName)
+      : await readdir(join(repoRoot, "supabase", "migrations"));
+    const migrationFiles = availableMigrationFiles
       .filter((fileName) => migrationFilePattern.test(fileName))
       .filter((fileName) => fileName.slice(0, 14) <= throughVersion)
       .sort();
@@ -592,10 +648,21 @@ async function createMigrationBundle({
     }
 
     for (const fileName of migrationFiles) {
-      await copyFile(
-        join(repoRoot, "supabase", "migrations", fileName),
-        join(migrationsRoot, fileName),
-      );
+      if (releaseTree) {
+        const migration = releaseTree.migrations.find(
+          (candidate) => candidate.fileName === fileName,
+        );
+        await writeFile(
+          join(migrationsRoot, fileName),
+          migration.contents,
+          "utf8",
+        );
+      } else {
+        await copyFile(
+          join(repoRoot, "supabase", "migrations", fileName),
+          join(migrationsRoot, fileName),
+        );
+      }
     }
     return root;
   } catch (error) {
@@ -818,6 +885,7 @@ function parseArguments(args) {
     ["--confirm-staging-gates", "stagingConfirmation"],
     ["--confirm-backup-verified", "backupConfirmation"],
     ["--backup-evidence", "backupEvidencePath"],
+    ["--staging-evidence", "stagingEvidencePath"],
     ["--deployment-id", "deploymentId"],
   ]);
   const options = { execute: false };
@@ -848,6 +916,9 @@ function parseArguments(args) {
   if (!options.backupEvidencePath) {
     throw new Error("--backup-evidence is required.");
   }
+  if (options.phase === "apply-release" && !options.stagingEvidencePath) {
+    throw new Error("--staging-evidence is required for apply-release.");
+  }
   return options;
 }
 
@@ -860,7 +931,7 @@ export async function runProductionMigrationRolloutCli(
       throw new Error("--help cannot be combined with other arguments.");
     }
     console.log(
-      "Usage: npm run ops:rollout-production -- --phase <apply-foundation|apply-release|apply-cutover> --source-ref main --commit-sha <sha> [--tree-sha <tree>] --backup-evidence <file> [--deployment-id <id>] [--confirm-backup-verified PRODUCTION_BACKUP_VERIFIED --confirm-staging-gates STAGING_RELEASE_GATE_PASSED --confirm-migration <migration> --execute --confirm-database-ref wjuzwjbvctbyfvgmprmd --confirm-project prj_oBs2uc7uxsHMc7ssHFKczfi52LMq]",
+      "Usage: npm run ops:rollout-production -- --phase <apply-foundation|apply-release|apply-cutover> --source-ref main --commit-sha <sha> [--tree-sha <tree>] --backup-evidence <file> [--staging-evidence <file>] [--deployment-id <id>] [--confirm-backup-verified PRODUCTION_BACKUP_VERIFIED --confirm-staging-gates STAGING_RELEASE_GATE_PASSED --confirm-migration <migration> --execute --confirm-database-ref wjuzwjbvctbyfvgmprmd --confirm-project prj_oBs2uc7uxsHMc7ssHFKczfi52LMq]",
     );
     return;
   }

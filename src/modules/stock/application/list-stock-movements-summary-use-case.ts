@@ -69,7 +69,7 @@ export async function listStockMovementsSummaryUseCase({
   const productsById = new Map(
     productResult.products.map((product) => [product.id, product]),
   );
-  const [balancesResult, movementsResult] = await Promise.all([
+  const [balancesResult, initialMovementsResult] = await Promise.all([
     stockMovementRepository.listBalances(),
     stockMovementRepository.listPage({
       page: movementPage,
@@ -85,11 +85,31 @@ export async function listStockMovementsSummaryUseCase({
     };
   }
 
-  if (!movementsResult.success) {
+  if (!initialMovementsResult.success) {
     return {
       formError: "Nao foi possivel carregar o historico de estoque.",
       success: false,
     };
+  }
+
+  let movementsResult = initialMovementsResult;
+  const lastMovementPage = Math.max(
+    1,
+    Math.ceil(movementsResult.totalCount / movementsResult.pageSize),
+  );
+  if (movementsResult.page > lastMovementPage) {
+    const lastPageResult = await stockMovementRepository.listPage({
+      page: lastMovementPage,
+      pageSize: movementPageSize,
+      ...(movementType ? { type: movementType } : {}),
+    });
+    if (!lastPageResult.success) {
+      return {
+        formError: "Nao foi possivel carregar o historico de estoque.",
+        success: false,
+      };
+    }
+    movementsResult = lastPageResult;
   }
 
   return {

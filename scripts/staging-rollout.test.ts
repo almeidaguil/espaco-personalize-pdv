@@ -169,9 +169,13 @@ describe("runStagingRollout", () => {
       migrationVersions: beforeRelease,
     });
     let migrationNames: string[] = [];
+    let releaseContents = "";
     const runCommand = vi.fn<RunCommand>((_command, args) => {
-      migrationNames = readdirSync(
-        join(readWorkdir(args), "supabase", "migrations"),
+      const migrationsRoot = join(readWorkdir(args), "supabase", "migrations");
+      migrationNames = readdirSync(migrationsRoot);
+      releaseContents = readFileSync(
+        join(migrationsRoot, releaseMigration),
+        "utf8",
       );
       return {
         status: 0,
@@ -189,6 +193,14 @@ describe("runStagingRollout", () => {
         readLocalTree: async () => treeSha,
         readWorkingTreeStatus: async () => "",
         resolveSourceCommit: async () => commitSha,
+        readReleaseTree: async () => ({
+          configToml: 'project_id = "approved"\n',
+          migrations: releaseTreeFixture().migrations.map((migration) =>
+            migration.fileName === releaseMigration
+              ? { ...migration, contents: "-- approved immutable SQL\n" }
+              : migration,
+          ),
+        }),
         runCommand,
       }),
     ).resolves.toMatchObject({
@@ -201,6 +213,7 @@ describe("runStagingRollout", () => {
     expect(runCommand).toHaveBeenCalledTimes(1);
     expect(runCommand.mock.calls[0][1]).toContain("--dry-run");
     expect(migrationNames).toContain(releaseMigration);
+    expect(releaseContents).toBe("-- approved immutable SQL\n");
   });
 
   test("release applies only after exact staging and migration confirmations", async () => {
@@ -308,6 +321,67 @@ describe("runStagingRollout", () => {
       treeSha,
     });
     expect(resumedRunner).not.toHaveBeenCalled();
+  });
+
+  test("persists staging release evidence only after the exact migration, deployment, audit and remote smoke", async () => {
+    const evidenceDirectory = await createTemporaryRoot();
+    const evidencePath = join(evidenceDirectory, "staging-release.json");
+    const managementClient = createSupabaseClient({
+      migrationVersions: [
+        ...preReleaseVersions(),
+        releaseMigration.slice(0, 14),
+      ],
+    });
+
+    await expect(
+      run({
+        args: [
+          "--phase",
+          "attest-release",
+          "--source-ref",
+          "develop",
+          "--commit-sha",
+          commitSha,
+          "--tree-sha",
+          treeSha,
+          "--deployment-id",
+          deploymentId,
+          "--evidence-output",
+          evidencePath,
+          "--confirm-stock-audit",
+          "STAGING_STOCK_AUDIT_PASSED",
+          "--confirm-remote-smoke",
+          "STAGING_REMOTE_SMOKE_PASSED",
+        ],
+        environment: {
+          ...databaseEnvironment(),
+          VERCEL_TOKEN: vercelToken,
+        },
+        managementClient,
+        readLocalCommit: async () => commitSha,
+        readLocalTree: async () => treeSha,
+        readWorkingTreeStatus: async () => "",
+        resolveSourceCommit: async () => commitSha,
+        vercelClient: createVercelClient(),
+      }),
+    ).resolves.toMatchObject({
+      commitSha,
+      deploymentId,
+      mode: "attested",
+      phase: "attest-release",
+      treeSha,
+    });
+
+    expect(JSON.parse(readFileSync(evidencePath, "utf8"))).toMatchObject({
+      commitSha,
+      deploymentId,
+      migration: releaseMigration,
+      migrationRecorded: true,
+      projectRef,
+      remoteSmoke: { status: "passed" },
+      stockAudit: { exerciseOverLimit: true, status: "passed" },
+      treeSha,
+    });
   });
 
   test("deployment is pinned to the exact develop SHA and gets a stable alias", async () => {
@@ -623,6 +697,7 @@ function run({
   managementClient,
   readLocalCommit,
   readLocalTree,
+  readReleaseTree,
   readWorkingTreeStatus,
   resolveSourceCommit,
   runCommand,
@@ -633,6 +708,7 @@ function run({
   managementClient?: ReturnType<typeof createSupabaseClient>;
   readLocalCommit?: () => Promise<string>;
   readLocalTree?: () => Promise<string>;
+  readReleaseTree?: () => Promise<ReturnType<typeof releaseTreeFixture>>;
   readWorkingTreeStatus?: () => Promise<string>;
   resolveSourceCommit?: ResolveSourceCommit;
   runCommand?: RunCommand;
@@ -645,6 +721,7 @@ function run({
     managementClient,
     readLocalCommit,
     readLocalTree,
+    readReleaseTree: readReleaseTree ?? (async () => releaseTreeFixture()),
     readWorkingTreeStatus,
     repoRoot: resolve("."),
     resolveSourceCommit,
@@ -653,6 +730,21 @@ function run({
     vercelClient,
     wait: async () => undefined,
   });
+}
+
+function releaseTreeFixture() {
+  return {
+    configToml: readFileSync(resolve("supabase/config.toml"), "utf8"),
+    migrations: readdirSync(resolve("supabase/migrations"))
+      .filter((fileName) => /^\d{14}_.+\.sql$/.test(fileName))
+      .map((fileName) => ({
+        contents: readFileSync(
+          resolve("supabase/migrations", fileName),
+          "utf8",
+        ),
+        fileName,
+      })),
+  };
 }
 
 async function createTemporaryRoot() {

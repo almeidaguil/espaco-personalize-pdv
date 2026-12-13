@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient } from "@supabase/supabase-js";
 
+import { cleanupRemoteStagingFixture } from "./support/staging-fixture-cleanup";
 import {
   buildStockBalanceScaleFixture,
   insertStockBalanceScaleFixture,
-  type StockBalanceScaleFixture,
 } from "./support/store";
 
 const routes = [
@@ -51,6 +51,7 @@ test("remote staging shows a complete balance beyond the API row limit and remov
   );
   const serviceClient = createRemoteClient(process.env.SUPABASE_SECRET_KEY!);
   let cashSessionId: string | undefined;
+  let operatorId: string | undefined;
 
   try {
     const { data: signInData, error: signInError } =
@@ -60,6 +61,7 @@ test("remote staging shows a complete balance beyond the API row limit and remov
       });
     expect(signInError).toBeNull();
     expect(signInData.user).not.toBeNull();
+    operatorId = signInData.user!.id;
 
     const { data: openSessions, error: openSessionsError } = await adminClient
       .from("cash_sessions")
@@ -96,10 +98,11 @@ test("remote staging shows a complete balance beyond the API row limit and remov
       page.locator("article").filter({ hasText: fixture.productName }),
     ).toContainText(`Estoque disponível: ${fixture.expectedQuantity}`);
   } finally {
-    await cleanupStagingFixture({
+    await cleanupRemoteStagingFixture({
       adminClient,
       cashSessionId,
       fixture,
+      operatorId,
       serviceClient,
     });
   }
@@ -119,90 +122,4 @@ async function loginThroughUi(page: import("@playwright/test").Page) {
   await page.getByLabel("Senha").fill(process.env.STAGING_ADMIN_PASSWORD!);
   await page.getByRole("button", { name: "Entrar" }).click();
   await expect(page).toHaveURL(/\/$/);
-}
-
-async function cleanupStagingFixture({
-  adminClient,
-  cashSessionId,
-  fixture,
-  serviceClient,
-}: {
-  adminClient: SupabaseClient;
-  cashSessionId?: string;
-  fixture: StockBalanceScaleFixture;
-  serviceClient: SupabaseClient;
-}) {
-  const cleanupErrors: unknown[] = [];
-
-  if (cashSessionId) {
-    const { error: closeError } = await adminClient.rpc(
-      "close_cash_session_v2",
-      {
-        p_admin_password: null,
-        p_cash_session_id: cashSessionId,
-        p_reconciliations: ["cash", "credit_card", "debit_card", "pix"].map(
-          (method) => ({ counted_amount_in_cents: 0, method }),
-        ),
-      },
-    );
-    if (closeError) cleanupErrors.push(closeError);
-
-    const { error: reconciliationError } = await serviceClient
-      .from("cash_session_reconciliations")
-      .delete()
-      .eq("cash_session_id", cashSessionId);
-    if (reconciliationError) cleanupErrors.push(reconciliationError);
-
-    const { error: cashSessionError } = await serviceClient
-      .from("cash_sessions")
-      .delete()
-      .eq("id", cashSessionId);
-    if (cashSessionError) cleanupErrors.push(cashSessionError);
-  }
-
-  for (let start = 0; start < fixture.movementIds.length; start += 250) {
-    const { error } = await serviceClient
-      .from("stock_movements")
-      .delete()
-      .in("id", fixture.movementIds.slice(start, start + 250));
-    if (error) cleanupErrors.push(error);
-  }
-
-  const { error: productError } = await serviceClient
-    .from("products")
-    .delete()
-    .eq("id", fixture.productId);
-  if (productError) cleanupErrors.push(productError);
-
-  const cleanupChecks = await Promise.all([
-    serviceClient
-      .from("stock_movements")
-      .select("id", { count: "exact", head: true })
-      .eq("product_id", fixture.productId),
-    serviceClient
-      .from("products")
-      .select("id", { count: "exact", head: true })
-      .eq("id", fixture.productId),
-    ...(cashSessionId
-      ? [
-          serviceClient
-            .from("cash_session_reconciliations")
-            .select("cash_session_id", { count: "exact", head: true })
-            .eq("cash_session_id", cashSessionId),
-          serviceClient
-            .from("cash_sessions")
-            .select("id", { count: "exact", head: true })
-            .eq("id", cashSessionId),
-        ]
-      : []),
-  ]);
-  for (const check of cleanupChecks) {
-    if (check.error || check.count !== 0) {
-      cleanupErrors.push(check.error ?? new Error("Fixture rows remain."));
-    }
-  }
-
-  if (cleanupErrors.length > 0) {
-    throw new Error("Remote staging fixture cleanup failed.");
-  }
 }

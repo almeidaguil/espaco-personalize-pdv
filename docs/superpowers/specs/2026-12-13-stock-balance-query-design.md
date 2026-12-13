@@ -102,14 +102,19 @@ allowlisted para a nova migration. Cada fase criara bundle temporario, exigira
 alvo/ref/arquivo exatos, executara dry-run, recusara migrations inesperadas e
 confirmara a versao registrada depois da aplicacao. O checkout devera estar
 limpo, seu `HEAD` devera ser o SHA autorizado e o bundle sera ligado a esse
-conteudo antes de qualquer escrita remota.
+conteudo antes de qualquer escrita remota. Para eliminar a janela entre a
+verificacao e a copia, o bundle de release sera materializado diretamente dos
+objetos do commit no Git.
 
 A fase concreta sera `apply-release`, com `--source-ref`, `--commit-sha` e
 `--tree-sha` obrigatorios. Ela aceitara exclusivamente
 `20261213120000_create_stock_balances.sql`, verificara a versao registrada e
 sera retomavel quando essa versao ja estiver aplicada. Em staging, o smoke
 criara fixture com IDs exclusivos e comprovara sua remocao; em producao, o
-smoke permanecera somente leitura.
+smoke permanecera somente leitura. Depois de migration, deployment, verify,
+auditoria acima de 1.000 movimentos e smoke em staging, `attest-release`
+persistira esses fatos, projeto, SHA e arvore em evidencia externa. Producao
+exigira evidencia recente vinculada a sua arvore exata.
 
 Sequencia obrigatoria:
 

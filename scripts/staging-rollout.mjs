@@ -18,6 +18,8 @@ import {
 } from "./remote-environment-policy.mjs";
 import { runCliCommand } from "./run-cli-command.mjs";
 import { createVercelManagementClient } from "./vercel-management-client.mjs";
+import { readSupabaseReleaseTreeFromGit } from "./git-release-tree.mjs";
+import { writeStagingReleaseEvidence } from "./staging-release-evidence.mjs";
 
 const foundationMigration =
   "20261018120000_add_split_payments_and_cash_reconciliation.sql";
@@ -39,10 +41,13 @@ const phases = new Set([
   "apply-foundation",
   "apply-cutover",
   "apply-release",
+  "attest-release",
   "deploy",
   "verify",
 ]);
 const stableSmokeConfirmation = "STAGING_FINANCIAL_SMOKE_PASSED";
+const stockAuditConfirmation = "STAGING_STOCK_AUDIT_PASSED";
+const remoteSmokeConfirmation = "STAGING_REMOTE_SMOKE_PASSED";
 const command = process.platform === "win32" ? "npx.cmd" : "npx";
 
 export async function runStagingRollout({
@@ -50,6 +55,7 @@ export async function runStagingRollout({
   environment,
   manifest,
   managementClient,
+  now = () => new Date(),
   readLocalCommit = (runCommand, currentEnvironment) =>
     resolveLocalGitValue(["rev-parse", "HEAD"], runCommand, currentEnvironment),
   readLocalTree = (runCommand, currentEnvironment) =>
@@ -65,6 +71,8 @@ export async function runStagingRollout({
       currentEnvironment,
       true,
     ),
+  readReleaseTree = ({ commitSha, environment, runCommand }) =>
+    readSupabaseReleaseTreeFromGit({ commitSha, environment, runCommand }),
   repoRoot = process.cwd(),
   resolveSourceCommit = (sourceRef) =>
     resolveRemoteSourceCommit(sourceRef, runCommand, environment),
@@ -90,7 +98,8 @@ export async function runStagingRollout({
   if (
     !options.execute &&
     options.phase !== "verify" &&
-    options.phase !== "apply-release"
+    options.phase !== "apply-release" &&
+    options.phase !== "attest-release"
   ) {
     const confirmationTarget =
       options.phase === "apply-foundation" || options.phase === "apply-release"
@@ -108,10 +117,14 @@ export async function runStagingRollout({
   const needsDatabase =
     options.phase === "apply-foundation" ||
     options.phase === "apply-cutover" ||
-    options.phase === "apply-release";
-  const needsVercel = ["apply-cutover", "deploy", "verify"].includes(
-    options.phase,
-  );
+    options.phase === "apply-release" ||
+    options.phase === "attest-release";
+  const needsVercel = [
+    "apply-cutover",
+    "attest-release",
+    "deploy",
+    "verify",
+  ].includes(options.phase);
   if (needsDatabase) {
     requireEnvironmentVariables(environment, [
       "SUPABASE_ACCESS_TOKEN",
@@ -190,16 +203,93 @@ export async function runStagingRollout({
       resolveSourceCommit,
       runCommand,
     });
+    const releaseTree = await readReleaseTree({
+      commitSha: source.commitSha,
+      environment,
+      runCommand,
+    });
     return applyReleaseMigration({
       databaseClient,
       environment,
       execute: options.execute,
-      repoRoot,
+      releaseTree,
       runCommand,
       source,
       supabaseTarget,
       tempRoot,
     });
+  }
+
+  if (options.phase === "attest-release") {
+    const source = await resolveReleaseSource({
+      environment,
+      options,
+      readLocalCommit,
+      readLocalTree,
+      readWorkingTreeStatus,
+      resolveSourceCommit,
+      runCommand,
+    });
+    if (options.stockAuditConfirmation !== stockAuditConfirmation) {
+      throw new Error(
+        `Release attestation requires --confirm-stock-audit ${stockAuditConfirmation}.`,
+      );
+    }
+    if (options.remoteSmokeConfirmation !== remoteSmokeConfirmation) {
+      throw new Error(
+        `Release attestation requires --confirm-remote-smoke ${remoteSmokeConfirmation}.`,
+      );
+    }
+    if (!options.evidenceOutputPath) {
+      throw new Error("Release attestation requires --evidence-output.");
+    }
+    await assertHealthySupabaseProject(databaseClient, supabaseTarget);
+    const versions = await readMigrationVersions(
+      databaseClient,
+      supabaseTarget.projectRef,
+    );
+    if (!versions.includes(releaseMigration.slice(0, 14))) {
+      throw new Error("The staging release migration is not recorded.");
+    }
+    const deployment = await verifyDeployment({
+      client: deploymentClient,
+      deploymentId: options.deploymentId,
+      productionTarget: productionVercelTarget,
+      source,
+      target: vercelTarget,
+    });
+    const evidence = await writeStagingReleaseEvidence({
+      evidence: {
+        capturedAtUtc: now().toISOString(),
+        commitSha: source.commitSha,
+        deploymentId: deployment.uid ?? deployment.id,
+        deploymentReady: true,
+        environment: "staging",
+        migration: releaseMigration,
+        migrationRecorded: true,
+        projectRef: supabaseTarget.projectRef,
+        remoteSmoke: {
+          scenario: "stock-balance-over-1000",
+          status: "passed",
+        },
+        schemaVersion: 1,
+        sourceRef: source.sourceRef,
+        stockAudit: { exerciseOverLimit: true, status: "passed" },
+        treeSha: source.treeSha,
+      },
+      filePath: options.evidenceOutputPath,
+    });
+    return {
+      commitSha: source.commitSha,
+      deploymentId: evidence.deploymentId,
+      evidencePath: resolve(options.evidenceOutputPath),
+      evidenceSha256: evidence.evidenceSha256,
+      migration: evidence.migration,
+      mode: "attested",
+      phase: "attest-release",
+      projectRef: evidence.projectRef,
+      treeSha: evidence.treeSha,
+    };
   }
 
   if (options.phase === "verify") {
@@ -381,7 +471,7 @@ async function applyReleaseMigration({
   databaseClient,
   environment,
   execute,
-  repoRoot,
+  releaseTree,
   runCommand,
   source,
   supabaseTarget,
@@ -405,7 +495,7 @@ async function applyReleaseMigration({
   }
 
   const bundle = await createMigrationBundle({
-    repoRoot,
+    releaseTree,
     supabaseProjectRef: supabaseTarget.projectRef,
     tempRoot,
     throughVersion: migrationVersion,
@@ -531,6 +621,7 @@ async function applyCutoverMigration({
 }
 
 async function createMigrationBundle({
+  releaseTree,
   repoRoot,
   supabaseProjectRef,
   tempRoot,
@@ -544,19 +635,28 @@ async function createMigrationBundle({
   const migrationsRoot = join(supabaseRoot, "migrations");
   await mkdir(migrationsRoot, { recursive: true });
   await mkdir(join(supabaseRoot, ".temp"), { recursive: true });
-  await copyFile(
-    join(repoRoot, "supabase", "config.toml"),
-    join(supabaseRoot, "config.toml"),
-  );
+  if (releaseTree) {
+    await writeFile(
+      join(supabaseRoot, "config.toml"),
+      releaseTree.configToml,
+      "utf8",
+    );
+  } else {
+    await copyFile(
+      join(repoRoot, "supabase", "config.toml"),
+      join(supabaseRoot, "config.toml"),
+    );
+  }
   await writeFile(
     join(supabaseRoot, ".temp", "project-ref"),
     supabaseProjectRef,
     "utf8",
   );
 
-  const migrationFiles = (
-    await readdir(join(repoRoot, "supabase", "migrations"))
-  )
+  const availableMigrationFiles = releaseTree
+    ? releaseTree.migrations.map(({ fileName }) => fileName)
+    : await readdir(join(repoRoot, "supabase", "migrations"));
+  const migrationFiles = availableMigrationFiles
     .filter((fileName) => /^\d{14}_.+\.sql$/.test(fileName))
     .filter((fileName) => fileName.slice(0, 14) <= throughVersion)
     .sort();
@@ -574,10 +674,21 @@ async function createMigrationBundle({
   }
 
   for (const fileName of migrationFiles) {
-    await copyFile(
-      join(repoRoot, "supabase", "migrations", fileName),
-      join(migrationsRoot, fileName),
-    );
+    if (releaseTree) {
+      const migration = releaseTree.migrations.find(
+        (candidate) => candidate.fileName === fileName,
+      );
+      await writeFile(
+        join(migrationsRoot, fileName),
+        migration.contents,
+        "utf8",
+      );
+    } else {
+      await copyFile(
+        join(repoRoot, "supabase", "migrations", fileName),
+        join(migrationsRoot, fileName),
+      );
+    }
   }
   return root;
 }
@@ -998,7 +1109,7 @@ function parseArguments(args) {
   const phase = readOption(args, "--phase");
   if (!phases.has(phase)) {
     throw new Error(
-      "--phase must be apply-foundation, apply-release, deploy, verify or apply-cutover.",
+      "--phase must be apply-foundation, apply-release, attest-release, deploy, verify or apply-cutover.",
     );
   }
   return {
@@ -1009,9 +1120,12 @@ function parseArguments(args) {
     databaseConfirmation: readOption(args, "--confirm-database-ref"),
     confirmation: readOption(args, "--confirm-project"),
     deploymentId: readOption(args, "--deployment-id"),
+    evidenceOutputPath: readOption(args, "--evidence-output"),
     execute: args.includes("--execute"),
     phase,
     sourceRef: readOption(args, "--source-ref"),
+    stockAuditConfirmation: readOption(args, "--confirm-stock-audit"),
+    remoteSmokeConfirmation: readOption(args, "--confirm-remote-smoke"),
     treeSha: readOption(args, "--tree-sha"),
   };
 }
@@ -1039,7 +1153,7 @@ export async function runStagingRolloutCli(
 ) {
   if (argv.includes("--help")) {
     console.log(
-      "Uso: npm run ops:rollout-staging -- --phase <apply-foundation|apply-release|deploy|verify|apply-cutover> [--source-ref develop --commit-sha <sha> --tree-sha <tree> --deployment-id <id>] [--execute --confirm-project <ref-ou-project-id> --confirm-migration <migration>] [--confirm-database-ref <supabase-ref> --confirm-smoke-passed STAGING_FINANCIAL_SMOKE_PASSED --confirm-cutover <migration>]",
+      "Uso: npm run ops:rollout-staging -- --phase <apply-foundation|apply-release|attest-release|deploy|verify|apply-cutover> [--source-ref develop --commit-sha <sha> --tree-sha <tree> --deployment-id <id>] [--execute --confirm-project <ref-ou-project-id> --confirm-migration <migration>] [--evidence-output <arquivo> --confirm-stock-audit STAGING_STOCK_AUDIT_PASSED --confirm-remote-smoke STAGING_REMOTE_SMOKE_PASSED] [--confirm-database-ref <supabase-ref> --confirm-smoke-passed STAGING_FINANCIAL_SMOKE_PASSED --confirm-cutover <migration>]",
     );
     return;
   }

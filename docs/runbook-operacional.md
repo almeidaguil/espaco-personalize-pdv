@@ -386,14 +386,17 @@ deployment bloqueia o release; valores e chaves nunca são registrados.
 A migration `20261213120000_create_stock_balances.sql` usa a fase
 `apply-release` dos rollouts. O operador deve registrar `HEAD` e `HEAD^{tree}`
 do `develop` aprovado, manter o checkout sem arquivos modificados ou não
-rastreados e executar primeiro o dry-run. O bundle aceita somente essa
-migration; plano adicional, versão inesperada ou alvo divergente bloqueia a
-escrita.
+rastreados e executar primeiro o dry-run. O bundle é materializado dos objetos
+do commit no Git e aceita somente essa migration; plano adicional, versão
+inesperada ou alvo divergente bloqueia a escrita.
 
 Após deploy e aprovação em staging, a promoção para `main` deve preservar o
-mesmo hash de árvore, ainda que o SHA mude por squash. Produção exige backup
-recente, `main` remoto e local no SHA informado, árvore igual à aprovada em
-staging e confirmação literal `STAGING_RELEASE_GATE_PASSED`. Produção permanece
+mesmo hash de árvore, ainda que o SHA mude por squash. Depois da migration,
+deployment, verify, auditoria acima de 1.000 movimentos e smoke remoto, gerar a
+atestação com `attest-release` e guardá-la fora do repositório. Produção exige
+essa atestação com menos de 24 horas, backup recente, `main` remoto e local no
+SHA informado, árvore igual à aprovada em staging e confirmação literal
+`STAGING_RELEASE_GATE_PASSED`. Produção permanece
 somente leitura nos smokes; a auditoria de saldo registra apenas totais
 agregados. Não usar `db push` direto, reset remoto, `apply-foundation` ou
 `apply-cutover` nesta release.

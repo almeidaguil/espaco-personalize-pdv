@@ -11,6 +11,7 @@ import {
   readAndValidateProductionReleaseBackup,
   runProductionMigrationRollout,
 } from "./production-rollout.mjs";
+import { readAndValidateStagingReleaseEvidence } from "./staging-release-evidence.mjs";
 
 const manifest = structuredClone(manifestFixture);
 const projectRef = manifest.supabase.targets.production.projectRef;
@@ -232,9 +233,13 @@ describe("runProductionMigrationRollout", () => {
   test("release dry-run allows only the stock balance migration from the approved main tree", async () => {
     const database = createDatabaseClient(preReleaseVersions());
     let migrationNames: string[] = [];
+    let releaseContents = "";
     const runCommand = vi.fn<RunCommand>((_command, args) => {
-      migrationNames = readdirSync(
-        join(readWorkdir(args), "supabase", "migrations"),
+      const migrationsRoot = join(readWorkdir(args), "supabase", "migrations");
+      migrationNames = readdirSync(migrationsRoot);
+      releaseContents = readFileSync(
+        join(migrationsRoot, releaseMigration),
+        "utf8",
       );
       return {
         status: 0,
@@ -248,6 +253,14 @@ describe("runProductionMigrationRollout", () => {
         args: releaseArgs(),
         managementClient: database.client,
         readLocalTree: async () => treeSha,
+        readReleaseTree: async () => ({
+          configToml: 'project_id = "approved"\n',
+          migrations: releaseTreeFixture().migrations.map((migration) =>
+            migration.fileName === releaseMigration
+              ? { ...migration, contents: "-- approved immutable SQL\n" }
+              : migration,
+          ),
+        }),
         readWorkingTreeStatus: async () => "",
         runCommand,
       }),
@@ -258,6 +271,7 @@ describe("runProductionMigrationRollout", () => {
       treeSha,
     });
     expect(migrationNames).toContain(releaseMigration);
+    expect(releaseContents).toBe("-- approved immutable SQL\n");
     expect(runCommand).toHaveBeenCalledTimes(1);
   });
 
@@ -536,6 +550,39 @@ describe("readAndValidateProductionReleaseBackup", () => {
   });
 });
 
+describe("readAndValidateStagingReleaseEvidence", () => {
+  test("accepts a fresh staging attestation for the exact production tree", async () => {
+    const evidencePath = await createStagingEvidenceFixture();
+
+    await expect(
+      readAndValidateStagingReleaseEvidence({
+        commitTreeSha: treeSha,
+        filePath: evidencePath,
+        migration: releaseMigration,
+        now,
+        projectRef: manifest.supabase.targets.staging.projectRef,
+      }),
+    ).resolves.toMatchObject({
+      deploymentId: "dpl_StagingRollout123",
+      treeSha,
+    });
+  });
+
+  test("rejects staging evidence for a different tree", async () => {
+    const evidencePath = await createStagingEvidenceFixture();
+
+    await expect(
+      readAndValidateStagingReleaseEvidence({
+        commitTreeSha: "e".repeat(40),
+        filePath: evidencePath,
+        migration: releaseMigration,
+        now,
+        projectRef: manifest.supabase.targets.staging.projectRef,
+      }),
+    ).rejects.toThrow(/approved production tree/i);
+  });
+});
+
 function run(overrides: Record<string, unknown> = {}) {
   return runProductionMigrationRollout({
     args: foundationArgs(),
@@ -555,6 +602,7 @@ function run(overrides: Record<string, unknown> = {}) {
     now: () => now,
     readLocalCommit: async () => commitSha,
     readLocalTree: async () => treeSha,
+    readReleaseTree: async () => releaseTreeFixture(),
     readWorkingTreeStatus: async () => "",
     readSourceCommit: async () => commitSha,
     runCommand: vi.fn<RunCommand>(() => ({
@@ -562,6 +610,10 @@ function run(overrides: Record<string, unknown> = {}) {
       stderr: "",
       stdout: migrationPlan(foundationMigration),
     })),
+    stagingEvidenceReader: vi.fn().mockResolvedValue({
+      deploymentId: "dpl_StagingRollout123",
+      evidenceSha256: "a".repeat(64),
+    }),
     ...overrides,
   });
 }
@@ -577,6 +629,21 @@ function foundationArgs() {
     "--backup-evidence",
     "production-backup-evidence.json",
   ];
+}
+
+function releaseTreeFixture() {
+  return {
+    configToml: readFileSync(resolve("supabase/config.toml"), "utf8"),
+    migrations: readdirSync(resolve("supabase/migrations"))
+      .filter((fileName) => /^\d{14}_.+\.sql$/.test(fileName))
+      .map((fileName) => ({
+        contents: readFileSync(
+          resolve("supabase/migrations", fileName),
+          "utf8",
+        ),
+        fileName,
+      })),
+  };
 }
 
 function cutoverArgs() {
@@ -606,6 +673,8 @@ function releaseArgs() {
     treeSha,
     "--backup-evidence",
     "production-backup-evidence.json",
+    "--staging-evidence",
+    "staging-release-evidence.json",
   ];
 }
 
@@ -804,4 +873,33 @@ async function createBackupFixture({
     "utf8",
   );
   return directory;
+}
+
+async function createStagingEvidenceFixture() {
+  const directory = await mkdtemp(join(tmpdir(), "pdv-staging-evidence-test-"));
+  temporaryPaths.push(directory);
+  const filePath = join(directory, "staging-release-evidence.json");
+  await writeFile(
+    filePath,
+    JSON.stringify({
+      capturedAtUtc: "2026-10-20T22:45:00.000Z",
+      commitSha: "a".repeat(40),
+      deploymentId: "dpl_StagingRollout123",
+      deploymentReady: true,
+      environment: "staging",
+      migration: releaseMigration,
+      migrationRecorded: true,
+      projectRef: manifest.supabase.targets.staging.projectRef,
+      remoteSmoke: {
+        scenario: "stock-balance-over-1000",
+        status: "passed",
+      },
+      schemaVersion: 1,
+      sourceRef: "develop",
+      stockAudit: { exerciseOverLimit: true, status: "passed" },
+      treeSha,
+    }),
+    "utf8",
+  );
+  return filePath;
 }

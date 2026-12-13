@@ -140,6 +140,9 @@ project ref, o backup e a sequência de promoção conforme
   `20261213120000_create_stock_balances.sql`.
 - Registrar a árvore aprovada em staging e bloquear produção se
   `main^{tree}` divergir, mesmo quando os SHAs forem diferentes por squash.
+- Gerar `attest-release` fora do repositório depois da migration, deployment,
+  verify, auditoria e smoke; exigir essa evidência em `apply-release` de
+  produção e conferir projeto, migration, árvore e validade de 24 horas.
 - Executar auditoria de saldos e fixture transacional com mais de 1.000
   movimentos em staging; em produção, executar somente consultas agregadas e
   smoke sem mutações.

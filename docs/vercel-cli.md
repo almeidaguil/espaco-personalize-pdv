@@ -169,10 +169,21 @@ npm.cmd run ops:rollout-staging -- --phase apply-release --source-ref develop --
 ```
 
 O primeiro comando consulta o alvo e executa o dry-run sem escrever. O segundo
-exige o mesmo `HEAD`, árvore e ref remoto, aceita somente
+exige o mesmo `HEAD`, árvore e ref remoto e monta o bundle diretamente dos
+objetos do commit no Git, sem copiar SQL do diretório de trabalho. Ele aceita somente
 `20261213120000_create_stock_balances.sql` e confirma a versão registrada. Em
 seguida, faça deploy, verify, auditoria de saldos e smoke remoto usando o mesmo
-SHA e a mesma árvore. Qualquer divergência encerra a promoção.
+SHA e a mesma árvore. Depois dos quatro gates, persista a atestação fora do
+repositório:
+
+```powershell
+npm.cmd run ops:rollout-staging -- --phase attest-release --source-ref develop --commit-sha $commitSha --tree-sha $treeSha --deployment-id <deployment-id> --evidence-output <arquivo-fora-do-repositorio> --confirm-stock-audit STAGING_STOCK_AUDIT_PASSED --confirm-remote-smoke STAGING_REMOTE_SMOKE_PASSED
+```
+
+A fase relê a migration registrada e o deployment `READY` no alias estável
+antes de gravar, com criação exclusiva, o projeto, commit, árvore, migration,
+deployment, auditoria acima de 1.000 movimentos e smoke. Qualquer divergência
+encerra a promoção.
 
 1. Conferir o plano e aplicar apenas a migration aditiva:
 
@@ -251,9 +262,13 @@ $mainSha = (git rev-parse HEAD).Trim()
 $mainTree = (git rev-parse 'HEAD^{tree}').Trim()
 if ($mainTree -ne '<tree-aprovada-em-staging>') { throw 'Árvore divergente.' }
 if (git status --porcelain=v1 --untracked-files=all) { throw 'Checkout sujo.' }
-npm.cmd run ops:rollout-production -- --phase apply-release --source-ref main --commit-sha $mainSha --tree-sha $mainTree --backup-evidence <backup-recente>
-npm.cmd run ops:rollout-production -- --phase apply-release --source-ref main --commit-sha $mainSha --tree-sha $mainTree --backup-evidence <backup-recente> --execute --confirm-backup-verified PRODUCTION_BACKUP_VERIFIED --confirm-database-ref wjuzwjbvctbyfvgmprmd --confirm-staging-gates STAGING_RELEASE_GATE_PASSED --confirm-migration 20261213120000_create_stock_balances.sql
+npm.cmd run ops:rollout-production -- --phase apply-release --source-ref main --commit-sha $mainSha --tree-sha $mainTree --backup-evidence <backup-recente> --staging-evidence <atestacao-staging>
+npm.cmd run ops:rollout-production -- --phase apply-release --source-ref main --commit-sha $mainSha --tree-sha $mainTree --backup-evidence <backup-recente> --staging-evidence <atestacao-staging> --execute --confirm-backup-verified PRODUCTION_BACKUP_VERIFIED --confirm-database-ref wjuzwjbvctbyfvgmprmd --confirm-staging-gates STAGING_RELEASE_GATE_PASSED --confirm-migration 20261213120000_create_stock_balances.sql
 ```
+
+A atestação deve ter menos de 24 horas e corresponder ao projeto de staging, à
+migration e ao `main^{tree}` exatos. O SHA de commit pode mudar no squash, mas a
+árvore não. O rollout registra o hash SHA-256 da atestação no resultado.
 
 Não execute `apply-foundation` nem `apply-cutover` para a `2.4.1`. Depois da
 migration allowlisted, faça o deployment do mesmo SHA, verificação, smoke
