@@ -4,10 +4,18 @@ import { describe, expect, it } from "vitest";
 
 import { StockMovementsOverview } from "./stock-movements-overview";
 
+const defaultMovementPageProps = {
+  movementPage: 1,
+  movementPageSize: 8,
+  movementTotalCount: 0,
+} as const;
+
 describe("StockMovementsOverview", () => {
   it("renders balances and movement history", () => {
     render(
       <StockMovementsOverview
+        {...defaultMovementPageProps}
+        movementTotalCount={3}
         balances={[
           {
             productId: "product-1",
@@ -76,7 +84,13 @@ describe("StockMovementsOverview", () => {
   });
 
   it("renders empty states", () => {
-    render(<StockMovementsOverview balances={[]} movements={[]} />);
+    render(
+      <StockMovementsOverview
+        {...defaultMovementPageProps}
+        balances={[]}
+        movements={[]}
+      />,
+    );
 
     expect(
       screen.getByText("Nenhum produto com saldo registrado ainda."),
@@ -106,16 +120,21 @@ describe("StockMovementsOverview", () => {
     }));
 
     render(
-      <StockMovementsOverview balances={balances} movements={movements} />,
+      <StockMovementsOverview
+        {...defaultMovementPageProps}
+        balances={balances}
+        movementPage={2}
+        movementTotalCount={9}
+        movementType="manual_adjustment"
+        movements={[movements[8]!]}
+      />,
     );
 
     expect(screen.getByText("Produto 8")).toBeInTheDocument();
 
     expect(screen.queryByText("Produto 9")).not.toBeInTheDocument();
 
-    expect(screen.getByText("Movimento Produto 8")).toBeInTheDocument();
-
-    expect(screen.queryByText("Movimento Produto 9")).not.toBeInTheDocument();
+    expect(screen.getByText("Movimento Produto 9")).toBeInTheDocument();
 
     const nextButtons = screen.getAllByRole("button", {
       name: "Proxima",
@@ -125,11 +144,12 @@ describe("StockMovementsOverview", () => {
 
     expect(screen.getByText("Produto 9")).toBeInTheDocument();
 
-    expect(screen.queryByText("Movimento Produto 9")).not.toBeInTheDocument();
-
-    await user.click(nextButtons[1]!);
-
     expect(screen.getByText("Movimento Produto 9")).toBeInTheDocument();
+
+    expect(screen.getByRole("link", { name: "Anterior" })).toHaveAttribute(
+      "href",
+      "/stock?movementType=manual_adjustment&movementPage=1",
+    );
 
     expect(
       screen.getByText("Mostrando 9-9 de 9 movimentações"),
@@ -141,6 +161,7 @@ describe("StockMovementsOverview", () => {
 
     render(
       <StockMovementsOverview
+        {...defaultMovementPageProps}
         balances={[
           {
             productId: "product-1",
@@ -175,12 +196,15 @@ describe("StockMovementsOverview", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("filters movement history by type", async () => {
+  it("submits movement filters with the page reset to one", async () => {
     const user = userEvent.setup();
 
     render(
       <StockMovementsOverview
+        {...defaultMovementPageProps}
         balances={[]}
+        movementTotalCount={1}
+        movementType="sale"
         movements={[
           {
             createdAt: new Date("2026-06-10T12:00:00.000Z"),
@@ -189,14 +213,6 @@ describe("StockMovementsOverview", () => {
             productLabel: "Caneca personalizada",
             quantityChange: -1,
             type: "sale",
-          },
-          {
-            createdAt: new Date("2026-06-10T13:00:00.000Z"),
-            id: "movement-2",
-            productId: "product-2",
-            productLabel: "Chaveiro polvo",
-            quantityChange: 5,
-            type: "manual_adjustment",
           },
         ]}
       />,
@@ -208,9 +224,10 @@ describe("StockMovementsOverview", () => {
     );
 
     expect(screen.getByText("Caneca personalizada")).toBeInTheDocument();
-
-    expect(screen.queryByText("Chaveiro polvo")).not.toBeInTheDocument();
-
-    expect(screen.getByText("1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Filtrar" })).toBeInTheDocument();
+    expect(screen.getByDisplayValue("1")).toHaveAttribute(
+      "name",
+      "movementPage",
+    );
   });
 });

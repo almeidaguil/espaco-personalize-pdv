@@ -7,7 +7,7 @@ import EditProductPage from "./page";
 
 const getProductByIdUseCaseMock = vi.hoisted(() => vi.fn());
 const authorizationMock = vi.hoisted(() => vi.fn());
-const listMovementsMock = vi.hoisted(() => vi.fn());
+const findBalanceMock = vi.hoisted(() => vi.fn());
 vi.mock("@/modules/auth/application/require-admin-use-case", () => ({
   requireAdminUseCase: authorizationMock,
 }));
@@ -17,7 +17,7 @@ vi.mock(
 );
 vi.mock("@/modules/stock/infra/supabase-stock-movement-repository", () => ({
   SupabaseStockMovementRepository: class {
-    listByProductId = listMovementsMock;
+    findBalanceByProductId = findBalanceMock;
   },
 }));
 vi.mock("@/modules/stock/presentation/adjust-stock-action", () => ({
@@ -48,10 +48,7 @@ vi.mock("next/navigation", () => ({
 describe("EditProductPage", () => {
   beforeEach(() => {
     authorizationMock.mockResolvedValue({ success: true });
-    listMovementsMock.mockResolvedValue([
-      { quantityChange: 5 },
-      { quantityChange: -2 },
-    ]);
+    findBalanceMock.mockResolvedValue({ balance: 3, success: true });
   });
   it("shows read-only stock for operators", async () => {
     authorizationMock.mockResolvedValue({ success: false });
@@ -73,7 +70,7 @@ describe("EditProductPage", () => {
     ).toHaveTextContent("3 unidades");
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Quantidade")).not.toBeInTheDocument();
-    expect(listMovementsMock).toHaveBeenCalledWith("product-2");
+    expect(findBalanceMock).toHaveBeenCalledWith("product-2");
     expect(screen.getByLabelText("Descrição")).toHaveValue("");
   });
   it("renders the edit page with the product form", async () => {
@@ -103,7 +100,7 @@ describe("EditProductPage", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Remover/ })).toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(listMovementsMock).toHaveBeenCalledWith("product-1");
+    expect(findBalanceMock).toHaveBeenCalledWith("product-1");
     expect(
       screen.getByRole("heading", { level: 1, name: "Editar produto" }),
     ).toBeInTheDocument();
@@ -127,5 +124,32 @@ describe("EditProductPage", () => {
     });
 
     expect(notFoundMock).toHaveBeenCalled();
+  });
+
+  it("does not render stock controls when the balance read fails", async () => {
+    getProductByIdUseCaseMock.mockResolvedValueOnce({
+      product: {
+        id: "product-1",
+        isActive: true,
+        name: "Caneca personalizada",
+        price: Money.fromReais(35),
+      },
+      success: true,
+    });
+    findBalanceMock.mockResolvedValueOnce({
+      error: "unknown",
+      success: false,
+    });
+
+    render(
+      await EditProductPage({
+        params: Promise.resolve({ id: "product-1" }),
+      }),
+    );
+
+    expect(
+      screen.getByText("Nao foi possivel confirmar o saldo deste produto."),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Quantidade")).not.toBeInTheDocument();
   });
 });

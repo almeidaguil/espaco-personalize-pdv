@@ -5,7 +5,6 @@ import {
   SupabaseCurrentUserProfileRepository,
   type SupabaseCurrentUserProfileClient,
 } from "@/modules/auth/infra/supabase-current-user-profile-repository";
-import { calculateStockBalance } from "@/modules/stock/domain/stock-balance";
 import {
   SupabaseStockMovementRepository,
   type SupabaseStockMovementClient,
@@ -73,7 +72,7 @@ export default async function EditProductPage({
   }
 
   const action = updateProductAction.bind(null, result.product.id);
-  const [authorization, movements] = await Promise.all([
+  const [authorization, balanceResult] = await Promise.all([
     requireAdminUseCase(
       new SupabaseCurrentUserProfileRepository(
         supabaseClient as unknown as SupabaseCurrentUserProfileClient,
@@ -81,9 +80,8 @@ export default async function EditProductPage({
     ),
     new SupabaseStockMovementRepository(
       supabaseClient as unknown as SupabaseStockMovementClient,
-    ).listByProductId(result.product.id),
+    ).findBalanceByProductId(result.product.id),
   ]);
-  const quantityOnHand = calculateStockBalance(movements);
 
   return (
     <PageShell maxWidth="sm">
@@ -115,7 +113,11 @@ export default async function EditProductPage({
         <h2 id="product-stock-heading" className="mb-5 text-xl font-bold">
           Estoque
         </h2>
-        {authorization.success ? (
+        {!balanceResult.success ? (
+          <InlineFeedback padding="md" tone="error">
+            Nao foi possivel confirmar o saldo deste produto.
+          </InlineFeedback>
+        ) : authorization.success ? (
           <StockAdjustmentForm
             action={adjustStockAction}
             fixedProductId={result.product.id}
@@ -123,14 +125,14 @@ export default async function EditProductPage({
               {
                 id: result.product.id,
                 name: result.product.name,
-                quantityOnHand,
+                quantityOnHand: balanceResult.balance,
               },
             ]}
           />
         ) : (
           <p role="status" aria-label="Estoque atual">
-            Estoque atual: {quantityOnHand}{" "}
-            {quantityOnHand === 1 ? "unidade" : "unidades"}
+            Estoque atual: {balanceResult.balance}{" "}
+            {balanceResult.balance === 1 ? "unidade" : "unidades"}
           </p>
         )}
       </Panel>
