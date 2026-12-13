@@ -17,6 +17,7 @@ export function resolveRemoteStagingSmokeEnvironment(environment, manifest) {
     "E2E_BASE_URL",
     "NEXT_PUBLIC_SUPABASE_URL",
     "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+    "SUPABASE_SECRET_KEY",
     "STAGING_ADMIN_EMAIL",
     "STAGING_ADMIN_PASSWORD",
     "VERCEL_AUTOMATION_BYPASS_SECRET",

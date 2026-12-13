@@ -13,6 +13,7 @@ const validEnvironment = {
   E2E_BASE_URL: "https://roberto-multimarcas-pdv-staging.vercel.app",
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "publishable-key-sentinel",
   NEXT_PUBLIC_SUPABASE_URL: `https://${projectRef}.supabase.co`,
+  SUPABASE_SECRET_KEY: "secret-key-sentinel",
   STAGING_ADMIN_EMAIL: "owner@roberto-multimarcas.test",
   STAGING_ADMIN_PASSWORD: "Strong-staging-password-2026!",
   VERCEL_AUTOMATION_BYPASS_SECRET: "bypass-secret-sentinel",

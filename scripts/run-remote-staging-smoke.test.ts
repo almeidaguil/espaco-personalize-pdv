@@ -177,6 +177,7 @@ function validEnvironment() {
     E2E_BASE_URL: stagingTarget.siteUrl,
     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "publishable-key-sentinel",
     NEXT_PUBLIC_SUPABASE_URL: `https://${manifestFixture.supabase.targets.staging.projectRef}.supabase.co`,
+    SUPABASE_SECRET_KEY: "secret-key-sentinel",
     STAGING_ADMIN_EMAIL: "owner@roberto-multimarcas.test",
     STAGING_ADMIN_PASSWORD: "Strong-staging-password-2026!",
     VERCEL_TOKEN: "vercel-token-sentinel",
