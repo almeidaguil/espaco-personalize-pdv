@@ -381,6 +381,23 @@ recalcula em memória o fingerprint da URL e das duas chaves obtidas diretamente
 do Supabase de produção. Divergência entre esse fingerprint e a metadata do
 deployment bloqueia o release; valores e chaves nunca são registrados.
 
+### Release 2.4.1 — saldo agregado
+
+A migration `20261213120000_create_stock_balances.sql` usa a fase
+`apply-release` dos rollouts. O operador deve registrar `HEAD` e `HEAD^{tree}`
+do `develop` aprovado, manter o checkout sem arquivos modificados ou não
+rastreados e executar primeiro o dry-run. O bundle aceita somente essa
+migration; plano adicional, versão inesperada ou alvo divergente bloqueia a
+escrita.
+
+Após deploy e aprovação em staging, a promoção para `main` deve preservar o
+mesmo hash de árvore, ainda que o SHA mude por squash. Produção exige backup
+recente, `main` remoto e local no SHA informado, árvore igual à aprovada em
+staging e confirmação literal `STAGING_RELEASE_GATE_PASSED`. Produção permanece
+somente leitura nos smokes; a auditoria de saldo registra apenas totais
+agregados. Não usar `db push` direto, reset remoto, `apply-foundation` ou
+`apply-cutover` nesta release.
+
 ### 7. Condições De Parada
 
 Pare imediatamente se ocorrer qualquer item:

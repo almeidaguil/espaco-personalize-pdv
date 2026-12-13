@@ -22,6 +22,7 @@ import { createVercelManagementClient } from "./vercel-management-client.mjs";
 const foundationMigration =
   "20261018120000_add_split_payments_and_cash_reconciliation.sql";
 const cutoverMigration = "20261018180000_disable_legacy_cash_close.sql";
+const releaseMigration = "20261213120000_create_stock_balances.sql";
 const migrationVersionPattern = /^\d{14}$/;
 const commitShaPattern = /^[a-f0-9]{40}$/;
 const deploymentIdPattern = /^dpl_[A-Za-z0-9]+$/;
@@ -37,6 +38,7 @@ const previewEnvironmentVariables = [
 const phases = new Set([
   "apply-foundation",
   "apply-cutover",
+  "apply-release",
   "deploy",
   "verify",
 ]);
@@ -48,6 +50,21 @@ export async function runStagingRollout({
   environment,
   manifest,
   managementClient,
+  readLocalCommit = (runCommand, currentEnvironment) =>
+    resolveLocalGitValue(["rev-parse", "HEAD"], runCommand, currentEnvironment),
+  readLocalTree = (runCommand, currentEnvironment) =>
+    resolveLocalGitValue(
+      ["rev-parse", "HEAD^{tree}"],
+      runCommand,
+      currentEnvironment,
+    ),
+  readWorkingTreeStatus = (runCommand, currentEnvironment) =>
+    resolveLocalGitValue(
+      ["status", "--porcelain=v1", "--untracked-files=all"],
+      runCommand,
+      currentEnvironment,
+      true,
+    ),
   repoRoot = process.cwd(),
   resolveSourceCommit = (sourceRef) =>
     resolveRemoteSourceCommit(sourceRef, runCommand, environment),
@@ -70,9 +87,13 @@ export async function runStagingRollout({
     provider: "vercel",
   });
 
-  if (!options.execute && options.phase !== "verify") {
+  if (
+    !options.execute &&
+    options.phase !== "verify" &&
+    options.phase !== "apply-release"
+  ) {
     const confirmationTarget =
-      options.phase === "apply-foundation"
+      options.phase === "apply-foundation" || options.phase === "apply-release"
         ? supabaseTarget.projectRef
         : vercelTarget.projectId;
     return {
@@ -85,14 +106,19 @@ export async function runStagingRollout({
   }
 
   const needsDatabase =
-    options.phase === "apply-foundation" || options.phase === "apply-cutover";
+    options.phase === "apply-foundation" ||
+    options.phase === "apply-cutover" ||
+    options.phase === "apply-release";
+  const needsVercel = ["apply-cutover", "deploy", "verify"].includes(
+    options.phase,
+  );
   if (needsDatabase) {
     requireEnvironmentVariables(environment, [
       "SUPABASE_ACCESS_TOKEN",
       "SUPABASE_DB_PASSWORD",
     ]);
   }
-  if (options.phase !== "apply-foundation") {
+  if (needsVercel) {
     requireEnvironmentVariables(environment, ["VERCEL_TOKEN"]);
   }
 
@@ -112,7 +138,7 @@ export async function runStagingRollout({
   if (needsDatabase && !databaseClient) {
     throw new Error("SUPABASE_ACCESS_TOKEN is required.");
   }
-  if (options.phase !== "apply-foundation" && !deploymentClient) {
+  if (needsVercel && !deploymentClient) {
     throw new Error("VERCEL_TOKEN is required.");
   }
 
@@ -130,6 +156,47 @@ export async function runStagingRollout({
       environment,
       repoRoot,
       runCommand,
+      supabaseTarget,
+      tempRoot,
+    });
+  }
+
+  if (options.phase === "apply-release") {
+    validateRemoteOperation({
+      confirmation: options.confirmation,
+      environment: "staging",
+      execute: options.execute,
+      manifest,
+      operation: options.execute ? "mutate" : "read",
+      provider: "supabase",
+      target: {
+        hostname: supabaseTarget.hostname,
+        name: supabaseTarget.name,
+        organizationId: supabaseTarget.organizationId,
+        projectRef: supabaseTarget.projectRef,
+      },
+    });
+    if (options.execute && options.migrationConfirmation !== releaseMigration) {
+      throw new Error(
+        `Release migration requires --confirm-migration ${releaseMigration}.`,
+      );
+    }
+    const source = await resolveReleaseSource({
+      environment,
+      options,
+      readLocalCommit,
+      readLocalTree,
+      readWorkingTreeStatus,
+      resolveSourceCommit,
+      runCommand,
+    });
+    return applyReleaseMigration({
+      databaseClient,
+      environment,
+      execute: options.execute,
+      repoRoot,
+      runCommand,
+      source,
       supabaseTarget,
       tempRoot,
     });
@@ -310,6 +377,85 @@ async function applyFoundationMigration({
   }
 }
 
+async function applyReleaseMigration({
+  databaseClient,
+  environment,
+  execute,
+  repoRoot,
+  runCommand,
+  source,
+  supabaseTarget,
+  tempRoot,
+}) {
+  await assertHealthySupabaseProject(databaseClient, supabaseTarget);
+  const migrationVersion = releaseMigration.slice(0, 14);
+  const initialVersions = await readMigrationVersions(
+    databaseClient,
+    supabaseTarget.projectRef,
+  );
+  if (initialVersions.includes(migrationVersion)) {
+    return {
+      commitSha: source.commitSha,
+      migration: releaseMigration,
+      mode: "already-applied",
+      phase: "apply-release",
+      projectRef: supabaseTarget.projectRef,
+      treeSha: source.treeSha,
+    };
+  }
+
+  const bundle = await createMigrationBundle({
+    repoRoot,
+    supabaseProjectRef: supabaseTarget.projectRef,
+    tempRoot,
+    throughVersion: migrationVersion,
+  });
+  try {
+    const dryRun = runSupabasePush({
+      bundleRoot: bundle,
+      environment,
+      runCommand,
+      dryRun: true,
+    });
+    assertMigrationPlan(dryRun, [releaseMigration]);
+    if (!execute) {
+      return {
+        commitSha: source.commitSha,
+        migration: releaseMigration,
+        mode: "dry-run",
+        phase: "apply-release",
+        projectRef: supabaseTarget.projectRef,
+        treeSha: source.treeSha,
+      };
+    }
+
+    const apply = runSupabasePush({
+      bundleRoot: bundle,
+      environment,
+      runCommand,
+      dryRun: false,
+    });
+    assertCommandSucceeded(apply, "Staging release migration failed.");
+    const finalVersions = await readMigrationVersions(
+      databaseClient,
+      supabaseTarget.projectRef,
+    );
+    if (!finalVersions.includes(migrationVersion)) {
+      throw new Error("The staging release migration was not recorded.");
+    }
+    return {
+      commitSha: source.commitSha,
+      migration: releaseMigration,
+      mode: "executed",
+      phase: "apply-release",
+      projectRef: supabaseTarget.projectRef,
+      treeSha: source.treeSha,
+    };
+  } finally {
+    await rm(bundle, { force: true, recursive: true });
+  }
+}
+
 async function applyCutoverMigration({
   databaseClient,
   deployment,
@@ -417,7 +563,9 @@ async function createMigrationBundle({
   const requiredMigration =
     throughVersion === foundationMigration.slice(0, 14)
       ? foundationMigration
-      : cutoverMigration;
+      : throughVersion === cutoverMigration.slice(0, 14)
+        ? cutoverMigration
+        : releaseMigration;
   if (!migrationFiles.includes(requiredMigration)) {
     await rm(root, { force: true, recursive: true });
     throw new Error(
@@ -526,22 +674,45 @@ async function resolveDeploymentSource(options, resolveSourceCommit) {
   return { commitSha: options.commitSha, sourceRef: options.sourceRef };
 }
 
-async function resolveRemoteSourceCommit(sourceRef, runCommand, environment) {
-  const gitEnvironment = { ...environment };
-  for (const name of [
-    "SUPABASE_ACCESS_TOKEN",
-    "SUPABASE_DB_PASSWORD",
-    "SUPABASE_SECRET_KEY",
-    "VERCEL_OIDC_TOKEN",
-    "VERCEL_TOKEN",
-  ]) {
-    delete gitEnvironment[name];
+async function resolveReleaseSource({
+  environment,
+  options,
+  readLocalCommit,
+  readLocalTree,
+  readWorkingTreeStatus,
+  resolveSourceCommit,
+  runCommand,
+}) {
+  if (!commitShaPattern.test(options.treeSha ?? "")) {
+    throw new Error("Release migration requires an exact --tree-sha.");
   }
+  const workingTreeStatus = await readWorkingTreeStatus(
+    runCommand,
+    environment,
+  );
+  if (workingTreeStatus.trim()) {
+    throw new Error("The release working tree must be clean.");
+  }
+  const localCommit = await readLocalCommit(runCommand, environment);
+  if (localCommit !== options.commitSha) {
+    throw new Error(
+      "The local HEAD does not match the requested release commit.",
+    );
+  }
+  const localTree = await readLocalTree(runCommand, environment);
+  if (localTree !== options.treeSha) {
+    throw new Error("The local checkout does not match the approved tree.");
+  }
+  const source = await resolveDeploymentSource(options, resolveSourceCommit);
+  return { ...source, treeSha: options.treeSha };
+}
+
+async function resolveRemoteSourceCommit(sourceRef, runCommand, environment) {
   const result = runCommand(
     "git",
     ["ls-remote", "origin", `refs/heads/${sourceRef}`],
     {
-      environment: gitEnvironment,
+      environment: cleanGitEnvironment(environment),
     },
   );
   if (result.status !== 0) {
@@ -549,6 +720,35 @@ async function resolveRemoteSourceCommit(sourceRef, runCommand, environment) {
   }
   const [commitSha] = result.stdout.trim().split(/\s+/);
   return commitSha;
+}
+
+function resolveLocalGitValue(
+  args,
+  runCommand,
+  environment,
+  allowEmpty = false,
+) {
+  const result = runCommand("git", args, {
+    environment: cleanGitEnvironment(environment),
+  });
+  if (result.status !== 0 || (!allowEmpty && !result.stdout.trim())) {
+    throw new Error("Unable to inspect the local release checkout.");
+  }
+  return result.stdout.trim();
+}
+
+function cleanGitEnvironment(environment) {
+  const result = { ...environment };
+  for (const name of [
+    "SUPABASE_ACCESS_TOKEN",
+    "SUPABASE_DB_PASSWORD",
+    "SUPABASE_SECRET_KEY",
+    "VERCEL_OIDC_TOKEN",
+    "VERCEL_TOKEN",
+  ]) {
+    delete result[name];
+  }
+  return result;
 }
 
 async function verifyVercelProject({ client, productionTarget, target }) {
@@ -798,12 +998,13 @@ function parseArguments(args) {
   const phase = readOption(args, "--phase");
   if (!phases.has(phase)) {
     throw new Error(
-      "--phase must be apply-foundation, deploy, verify or apply-cutover.",
+      "--phase must be apply-foundation, apply-release, deploy, verify or apply-cutover.",
     );
   }
   return {
     commitSha: readOption(args, "--commit-sha"),
     confirmCutover: readOption(args, "--confirm-cutover"),
+    migrationConfirmation: readOption(args, "--confirm-migration"),
     confirmSmokePassed: readOption(args, "--confirm-smoke-passed"),
     databaseConfirmation: readOption(args, "--confirm-database-ref"),
     confirmation: readOption(args, "--confirm-project"),
@@ -811,6 +1012,7 @@ function parseArguments(args) {
     execute: args.includes("--execute"),
     phase,
     sourceRef: readOption(args, "--source-ref"),
+    treeSha: readOption(args, "--tree-sha"),
   };
 }
 
@@ -837,7 +1039,7 @@ export async function runStagingRolloutCli(
 ) {
   if (argv.includes("--help")) {
     console.log(
-      "Uso: npm run ops:rollout-staging -- --phase <apply-foundation|deploy|verify|apply-cutover> [--source-ref develop --commit-sha <sha> --deployment-id <id>] [--execute --confirm-project <ref-ou-project-id>] [--confirm-database-ref <supabase-ref> --confirm-smoke-passed STAGING_FINANCIAL_SMOKE_PASSED --confirm-cutover <migration>]",
+      "Uso: npm run ops:rollout-staging -- --phase <apply-foundation|apply-release|deploy|verify|apply-cutover> [--source-ref develop --commit-sha <sha> --tree-sha <tree> --deployment-id <id>] [--execute --confirm-project <ref-ou-project-id> --confirm-migration <migration>] [--confirm-database-ref <supabase-ref> --confirm-smoke-passed STAGING_FINANCIAL_SMOKE_PASSED --confirm-cutover <migration>]",
     );
     return;
   }

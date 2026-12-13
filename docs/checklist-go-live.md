@@ -128,6 +128,14 @@ project ref, o backup e a sequência de promoção conforme
   backup recente e verificado, migration foundation, deployment do SHA exato de
   `main`, migration cutover, verificação completa e smoke somente leitura.
 - Confirmar banco alinhado às migrations da versão aprovada.
+- Para a `2.4.1`, usar `apply-release` com checkout limpo, SHA/ref exatos,
+  `HEAD^{tree}` aprovado e allowlist exclusiva de
+  `20261213120000_create_stock_balances.sql`.
+- Registrar a árvore aprovada em staging e bloquear produção se
+  `main^{tree}` divergir, mesmo quando os SHAs forem diferentes por squash.
+- Executar auditoria de saldos e fixture transacional com mais de 1.000
+  movimentos em staging; em produção, executar somente consultas agregadas e
+  smoke sem mutações.
 - Manter RLS nas tabelas operacionais e validar isolamento por operador.
 - Manter migrations históricas imutáveis.
 - Não executar reset remoto como parte do teste local.

@@ -30,12 +30,13 @@ import { hasActiveVercelProtectionBypass } from "./vercel-protection-bypass.mjs"
 const foundationMigration =
   "20261018120000_add_split_payments_and_cash_reconciliation.sql";
 const cutoverMigration = "20261018180000_disable_legacy_cash_close.sql";
+const releaseMigration = "20261213120000_create_stock_balances.sql";
 const stagingGateConfirmation = "STAGING_RELEASE_GATE_PASSED";
 const backupVerificationConfirmation = "PRODUCTION_BACKUP_VERIFIED";
 const migrationFilePattern = /^\d{14}_.+\.sql$/;
 const commitShaPattern = /^[a-f0-9]{40}$/;
 const deploymentIdPattern = /^dpl_[A-Za-z0-9]+$/;
-const phases = new Set(["apply-foundation", "apply-cutover"]);
+const phases = new Set(["apply-foundation", "apply-cutover", "apply-release"]);
 const command = process.platform === "win32" ? "npx.cmd" : "npx";
 const productionEnvironmentKeys = [
   "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
@@ -73,8 +74,12 @@ export async function runProductionMigrationRollout({
   now = () => new Date(),
   readLocalCommit = (runCommand, currentEnvironment) =>
     resolveLocalCommit(runCommand, currentEnvironment),
+  readLocalTree = (runCommand, currentEnvironment) =>
+    resolveLocalTree(runCommand, currentEnvironment),
   readSourceCommit = (sourceRef, runCommand, currentEnvironment) =>
     resolveRemoteSourceCommit(sourceRef, runCommand, currentEnvironment),
+  readWorkingTreeStatus = (runCommand, currentEnvironment) =>
+    resolveWorkingTreeStatus(runCommand, currentEnvironment),
   repoRoot = process.cwd(),
   runCommand = runCliCommand,
   tempRoot = () => mkdtemp(join(tmpdir(), "pdv-production-rollout-")),
@@ -92,7 +97,9 @@ export async function runProductionMigrationRollout({
   const migration =
     options.phase === "apply-foundation"
       ? foundationMigration
-      : cutoverMigration;
+      : options.phase === "apply-cutover"
+        ? cutoverMigration
+        : releaseMigration;
   const migrationVersion = migration.slice(0, 14);
 
   const state =
@@ -118,10 +125,21 @@ export async function runProductionMigrationRollout({
   const source = await resolveReleaseSource({
     options,
     readLocalCommit,
+    readLocalTree,
     readSourceCommit,
+    readWorkingTreeStatus,
     runCommand,
     environment,
   });
+  if (
+    options.execute &&
+    (options.stagingConfirmation !== stagingGateConfirmation ||
+      options.migrationConfirmation !== migration)
+  ) {
+    throw new Error(
+      `Production ${options.phase} requires --confirm-staging-gates ${stagingGateConfirmation} and --confirm-migration ${migration}.`,
+    );
+  }
 
   validateRemoteOperation({
     confirmation: options.databaseConfirmation,
@@ -154,14 +172,6 @@ export async function runProductionMigrationRollout({
       "VERCEL_TOKEN",
       ...productionEnvironmentKeys,
     ]);
-    if (
-      options.stagingConfirmation !== stagingGateConfirmation ||
-      options.migrationConfirmation !== cutoverMigration
-    ) {
-      throw new Error(
-        `Production cutover requires --confirm-staging-gates ${stagingGateConfirmation} and --confirm-migration ${cutoverMigration}.`,
-      );
-    }
     validateRemoteOperation({
       confirmation: options.projectConfirmation,
       environment: "production",
@@ -175,14 +185,6 @@ export async function runProductionMigrationRollout({
         projectName: vercelTarget.projectName,
       },
     });
-  } else if (
-    options.execute &&
-    (options.stagingConfirmation !== stagingGateConfirmation ||
-      options.migrationConfirmation !== foundationMigration)
-  ) {
-    throw new Error(
-      `Foundation migration requires --confirm-staging-gates ${stagingGateConfirmation} and --confirm-migration ${foundationMigration}.`,
-    );
   }
 
   function assertFoundationPrivileges(response) {
@@ -232,7 +234,7 @@ export async function runProductionMigrationRollout({
           query: cutoverPrivilegeQuery,
         }),
       );
-    } else {
+    } else if (options.phase === "apply-cutover") {
       assertCutoverPrivileges(
         await database.runReadOnlyQuery(supabaseTarget.projectRef, {
           query: cutoverPrivilegeQuery,
@@ -247,6 +249,7 @@ export async function runProductionMigrationRollout({
       phase: options.phase,
       projectRef: supabaseTarget.projectRef,
       ...(deployment ? { deploymentId: deployment.uid ?? deployment.id } : {}),
+      ...(source.treeSha ? { treeSha: source.treeSha } : {}),
     };
   }
 
@@ -273,6 +276,7 @@ export async function runProductionMigrationRollout({
         mode: "dry-run",
         phase: options.phase,
         projectRef: supabaseTarget.projectRef,
+        ...(source.treeSha ? { treeSha: source.treeSha } : {}),
       };
     }
 
@@ -303,7 +307,7 @@ export async function runProductionMigrationRollout({
           query: cutoverPrivilegeQuery,
         }),
       );
-    } else {
+    } else if (options.phase === "apply-cutover") {
       assertCutoverPrivileges(
         await database.runReadOnlyQuery(supabaseTarget.projectRef, {
           query: cutoverPrivilegeQuery,
@@ -320,6 +324,7 @@ export async function runProductionMigrationRollout({
       phase: options.phase,
       projectRef: supabaseTarget.projectRef,
       ...(deployment ? { deploymentId: deployment.uid ?? deployment.id } : {}),
+      ...(source.treeSha ? { treeSha: source.treeSha } : {}),
     };
   } finally {
     await rm(bundle, { force: true, recursive: true });
@@ -577,7 +582,9 @@ async function createMigrationBundle({
     const requiredMigration =
       throughVersion === foundationMigration.slice(0, 14)
         ? foundationMigration
-        : cutoverMigration;
+        : throughVersion === cutoverMigration.slice(0, 14)
+          ? cutoverMigration
+          : releaseMigration;
     if (!migrationFiles.includes(requiredMigration)) {
       throw new Error(
         "The requested production migration is missing from its bundle.",
@@ -663,7 +670,9 @@ function assertVerifiedCutoverState(state, projectRef) {
 async function resolveReleaseSource({
   options,
   readLocalCommit,
+  readLocalTree,
   readSourceCommit,
+  readWorkingTreeStatus,
   runCommand,
   environment,
 }) {
@@ -694,10 +703,29 @@ async function resolveReleaseSource({
       "The local checkout and remote main ref must match the requested release commit.",
     );
   }
+  let treeSha;
+  if (options.phase === "apply-release") {
+    if (!commitShaPattern.test(options.treeSha ?? "")) {
+      throw new Error("Production release requires an exact --tree-sha.");
+    }
+    const workingTreeStatus = await readWorkingTreeStatus(
+      runCommand,
+      environment,
+    );
+    if (workingTreeStatus.trim()) {
+      throw new Error("The production release working tree must be clean.");
+    }
+    const localTree = await readLocalTree(runCommand, environment);
+    if (localTree !== options.treeSha) {
+      throw new Error("The local checkout does not match the approved tree.");
+    }
+    treeSha = options.treeSha;
+  }
   return {
     commitSha: options.commitSha,
     deploymentId: options.deploymentId,
     sourceRef: options.sourceRef,
+    ...(treeSha ? { treeSha } : {}),
   };
 }
 
@@ -721,6 +749,28 @@ async function resolveLocalCommit(runCommand, environment) {
     throw new Error("Unable to resolve the local production release commit.");
   }
   return result.stdout.trim();
+}
+
+async function resolveLocalTree(runCommand, environment) {
+  const result = runCommand("git", ["rev-parse", "HEAD^{tree}"], {
+    environment: cleanGitEnvironment(environment),
+  });
+  if (result.status !== 0) {
+    throw new Error("Unable to resolve the local production release tree.");
+  }
+  return result.stdout.trim();
+}
+
+async function resolveWorkingTreeStatus(runCommand, environment) {
+  const result = runCommand(
+    "git",
+    ["status", "--porcelain=v1", "--untracked-files=all"],
+    { environment: cleanGitEnvironment(environment) },
+  );
+  if (result.status !== 0) {
+    throw new Error("Unable to inspect the local production release checkout.");
+  }
+  return result.stdout;
 }
 
 function cleanGitEnvironment(environment) {
@@ -761,6 +811,7 @@ function parseArguments(args) {
     ["--phase", "phase"],
     ["--source-ref", "sourceRef"],
     ["--commit-sha", "commitSha"],
+    ["--tree-sha", "treeSha"],
     ["--confirm-project", "projectConfirmation"],
     ["--confirm-database-ref", "databaseConfirmation"],
     ["--confirm-migration", "migrationConfirmation"],
@@ -790,7 +841,9 @@ function parseArguments(args) {
     index += 1;
   }
   if (!phases.has(options.phase)) {
-    throw new Error("--phase must be apply-foundation or apply-cutover.");
+    throw new Error(
+      "--phase must be apply-foundation, apply-release or apply-cutover.",
+    );
   }
   if (!options.backupEvidencePath) {
     throw new Error("--backup-evidence is required.");
@@ -807,7 +860,7 @@ export async function runProductionMigrationRolloutCli(
       throw new Error("--help cannot be combined with other arguments.");
     }
     console.log(
-      "Usage: npm run ops:rollout-production -- --phase <apply-foundation|apply-cutover> --source-ref main --commit-sha <sha> --backup-evidence <file> [--deployment-id <id>] [--confirm-backup-verified PRODUCTION_BACKUP_VERIFIED --confirm-staging-gates STAGING_RELEASE_GATE_PASSED --confirm-migration <migration> --execute --confirm-database-ref wjuzwjbvctbyfvgmprmd --confirm-project prj_oBs2uc7uxsHMc7ssHFKczfi52LMq]",
+      "Usage: npm run ops:rollout-production -- --phase <apply-foundation|apply-release|apply-cutover> --source-ref main --commit-sha <sha> [--tree-sha <tree>] --backup-evidence <file> [--deployment-id <id>] [--confirm-backup-verified PRODUCTION_BACKUP_VERIFIED --confirm-staging-gates STAGING_RELEASE_GATE_PASSED --confirm-migration <migration> --execute --confirm-database-ref wjuzwjbvctbyfvgmprmd --confirm-project prj_oBs2uc7uxsHMc7ssHFKczfi52LMq]",
     );
     return;
   }

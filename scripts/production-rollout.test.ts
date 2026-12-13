@@ -21,7 +21,9 @@ const siteUrl = manifest.vercel.targets.production.siteUrl;
 const foundationMigration =
   "20261018120000_add_split_payments_and_cash_reconciliation.sql";
 const cutoverMigration = "20261018180000_disable_legacy_cash_close.sql";
+const releaseMigration = "20261213120000_create_stock_balances.sql";
 const commitSha = "b".repeat(40);
+const treeSha = "d".repeat(40);
 const deploymentId = "dpl_ProductionRollout123";
 const now = new Date("2026-10-20T23:00:00.000Z");
 const databasePassword = "database-password-sentinel";
@@ -227,6 +229,158 @@ describe("runProductionMigrationRollout", () => {
     expect(runCommand).not.toHaveBeenCalled();
   });
 
+  test("release dry-run allows only the stock balance migration from the approved main tree", async () => {
+    const database = createDatabaseClient(preReleaseVersions());
+    let migrationNames: string[] = [];
+    const runCommand = vi.fn<RunCommand>((_command, args) => {
+      migrationNames = readdirSync(
+        join(readWorkdir(args), "supabase", "migrations"),
+      );
+      return {
+        status: 0,
+        stderr: "",
+        stdout: migrationPlan(releaseMigration),
+      };
+    });
+
+    await expect(
+      run({
+        args: releaseArgs(),
+        managementClient: database.client,
+        readLocalTree: async () => treeSha,
+        readWorkingTreeStatus: async () => "",
+        runCommand,
+      }),
+    ).resolves.toMatchObject({
+      migration: releaseMigration,
+      mode: "dry-run",
+      phase: "apply-release",
+      treeSha,
+    });
+    expect(migrationNames).toContain(releaseMigration);
+    expect(runCommand).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ["dirty checkout", async () => "?? release.tmp", async () => treeSha],
+    ["different tree", async () => "", async () => "e".repeat(40)],
+  ])(
+    "release rejects a %s before reading production",
+    async (_case, readStatus, readTree) => {
+      const database = createDatabaseClient(preReleaseVersions());
+      const runCommand = vi.fn<RunCommand>();
+
+      await expect(
+        run({
+          args: releaseArgs(),
+          managementClient: database.client,
+          readLocalTree: readTree,
+          readWorkingTreeStatus: readStatus,
+          runCommand,
+        }),
+      ).rejects.toThrow(/working tree must be clean|approved tree/i);
+      expect(database.client.getProject).not.toHaveBeenCalled();
+      expect(runCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  test("release execution requires staging and migration confirmations", async () => {
+    const database = createDatabaseClient(preReleaseVersions());
+
+    await expect(
+      run({
+        args: [
+          ...releaseArgs(),
+          "--execute",
+          "--confirm-backup-verified",
+          "PRODUCTION_BACKUP_VERIFIED",
+          "--confirm-database-ref",
+          projectRef,
+        ],
+        managementClient: database.client,
+        readLocalTree: async () => treeSha,
+        readWorkingTreeStatus: async () => "",
+      }),
+    ).rejects.toThrow(/staging|migration/i);
+    expect(database.client.getProject).not.toHaveBeenCalled();
+  });
+
+  test("release applies only after backup, staging, database and migration confirmations", async () => {
+    const database = createDatabaseClient(preReleaseVersions());
+    const runCommand = createMigrationCommandRunner(
+      releaseMigration,
+      database.addVersion,
+    );
+
+    await expect(
+      run({
+        args: [
+          ...releaseArgs(),
+          "--execute",
+          "--confirm-backup-verified",
+          "PRODUCTION_BACKUP_VERIFIED",
+          "--confirm-database-ref",
+          projectRef,
+          "--confirm-staging-gates",
+          "STAGING_RELEASE_GATE_PASSED",
+          "--confirm-migration",
+          releaseMigration,
+        ],
+        managementClient: database.client,
+        readLocalTree: async () => treeSha,
+        readWorkingTreeStatus: async () => "",
+        runCommand,
+      }),
+    ).resolves.toMatchObject({
+      migration: releaseMigration,
+      mode: "executed",
+      phase: "apply-release",
+      treeSha,
+    });
+    expect(database.versions()).toContain(releaseMigration.slice(0, 14));
+    expect(runCommand).toHaveBeenCalledTimes(2);
+  });
+
+  test("release rejects unexpected migrations and resumes after the exact version is applied", async () => {
+    const beforeRelease = preReleaseVersions();
+    const identity = {
+      readLocalTree: async () => treeSha,
+      readWorkingTreeStatus: async () => "",
+    };
+    const unexpectedRunner = vi.fn<RunCommand>(() => ({
+      status: 0,
+      stderr: "",
+      stdout: migrationPlan(releaseMigration, "20270101000000_unexpected.sql"),
+    }));
+    await expect(
+      run({
+        args: releaseArgs(),
+        managementClient: createDatabaseClient(beforeRelease).client,
+        runCommand: unexpectedRunner,
+        ...identity,
+      }),
+    ).rejects.toThrow(/unexpected production migration plan/i);
+
+    const applied = createDatabaseClient([
+      ...beforeRelease,
+      releaseMigration.slice(0, 14),
+    ]);
+    const resumedRunner = vi.fn<RunCommand>();
+    await expect(
+      run({
+        args: releaseArgs(),
+        managementClient: applied.client,
+        runCommand: resumedRunner,
+        ...identity,
+      }),
+    ).resolves.toMatchObject({
+      mode: "already-applied",
+      phase: "apply-release",
+      treeSha,
+    });
+    expect(resumedRunner).not.toHaveBeenCalled();
+  });
+
   test("applies cutover only after verifying the exact deployment and staging gates", async () => {
     const versions = [
       ...preFoundationVersions(),
@@ -400,6 +554,8 @@ function run(overrides: Record<string, unknown> = {}) {
     manifest,
     now: () => now,
     readLocalCommit: async () => commitSha,
+    readLocalTree: async () => treeSha,
+    readWorkingTreeStatus: async () => "",
     readSourceCommit: async () => commitSha,
     runCommand: vi.fn<RunCommand>(() => ({
       status: 0,
@@ -438,11 +594,33 @@ function cutoverArgs() {
   ];
 }
 
+function releaseArgs() {
+  return [
+    "--phase",
+    "apply-release",
+    "--source-ref",
+    "main",
+    "--commit-sha",
+    commitSha,
+    "--tree-sha",
+    treeSha,
+    "--backup-evidence",
+    "production-backup-evidence.json",
+  ];
+}
+
 function preFoundationVersions() {
   return readdirSync(resolve("supabase/migrations"))
     .filter((fileName) => /^\d{14}_.+\.sql$/.test(fileName))
     .map((fileName) => fileName.slice(0, 14))
     .filter((version) => version < foundationMigration.slice(0, 14));
+}
+
+function preReleaseVersions() {
+  return readdirSync(resolve("supabase/migrations"))
+    .filter((fileName) => /^\d{14}_.+\.sql$/.test(fileName))
+    .map((fileName) => fileName.slice(0, 14))
+    .filter((version) => version < releaseMigration.slice(0, 14));
 }
 
 function createDatabaseClient(initialVersions: string[]) {
