@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import { Money } from "../domain/money";
 import type { Product } from "../domain/product";
 import type {
@@ -8,14 +10,16 @@ import type {
   UpdateProductResult,
 } from "../application/product-repository";
 
-type SupabaseProductRow = {
-  description: string | null;
-  id: string;
-  is_active: boolean;
-  name: string;
-  price_in_cents: number;
-  sku: string | null;
-};
+const productRowSchema = z.object({
+  description: z.string().nullable(),
+  id: z.string().min(1),
+  is_active: z.boolean(),
+  name: z.string().min(1),
+  price_in_cents: z.number().int().nonnegative().safe(),
+  sku: z.string().nullable(),
+});
+
+type SupabaseProductRow = z.infer<typeof productRowSchema>;
 
 type SupabaseProductInsert = {
   description: string | null;
@@ -47,6 +51,14 @@ type SupabaseProductListResult = PromiseLike<{
   error: SupabaseError | null;
 }>;
 
+type SupabaseProductListRange = {
+  range(from: number, to: number): SupabaseProductListResult;
+};
+
+type SupabaseProductListIdOrder = {
+  order(column: "id", options: { ascending: true }): SupabaseProductListRange;
+};
+
 export type SupabaseProductClient = {
   from(table: "products"): {
     insert(payload: SupabaseProductInsert): {
@@ -64,7 +76,7 @@ export type SupabaseProductClient = {
       order(
         column: "name",
         options: { ascending: true },
-      ): SupabaseProductListResult;
+      ): SupabaseProductListIdOrder;
     };
     update(payload: SupabaseProductInsert): {
       eq(
@@ -103,19 +115,8 @@ export class SupabaseProductRepository implements ProductRepository {
       };
     }
 
-    return {
-      product: toProduct(data),
-      success: true,
-    };
-  }
-
-  async list(): Promise<ListProductsResult> {
-    const { data, error } = await this.supabaseClient
-      .from("products")
-      .select("id,name,description,sku,price_in_cents,is_active")
-      .order("name", { ascending: true });
-
-    if (error || !data) {
+    const parsedProduct = productRowSchema.safeParse(data);
+    if (!parsedProduct.success) {
       return {
         error: "unknown",
         success: false,
@@ -123,7 +124,37 @@ export class SupabaseProductRepository implements ProductRepository {
     }
 
     return {
-      products: data.map(toProduct),
+      product: toProduct(parsedProduct.data),
+      success: true,
+    };
+  }
+
+  async list(): Promise<ListProductsResult> {
+    const products: Product[] = [];
+    const batchSize = 1000;
+
+    for (let start = 0; ; start += batchSize) {
+      const { data, error } = await this.supabaseClient
+        .from("products")
+        .select("id,name,description,sku,price_in_cents,is_active")
+        .order("name", { ascending: true })
+        .order("id", { ascending: true })
+        .range(start, start + batchSize - 1);
+      const parsedProducts = z.array(productRowSchema).safeParse(data);
+
+      if (error || !parsedProducts.success) {
+        return {
+          error: "unknown",
+          success: false,
+        };
+      }
+
+      products.push(...parsedProducts.data.map(toProduct));
+      if (parsedProducts.data.length < batchSize) break;
+    }
+
+    return {
+      products,
       success: true,
     };
   }
@@ -149,8 +180,16 @@ export class SupabaseProductRepository implements ProductRepository {
       };
     }
 
+    const parsedProduct = productRowSchema.safeParse(data);
+    if (!parsedProduct.success) {
+      return {
+        error: "unknown",
+        success: false,
+      };
+    }
+
     return {
-      product: toProduct(data),
+      product: toProduct(parsedProduct.data),
       success: true,
     };
   }
@@ -177,8 +216,16 @@ export class SupabaseProductRepository implements ProductRepository {
       };
     }
 
+    const parsedProduct = productRowSchema.safeParse(data);
+    if (!parsedProduct.success) {
+      return {
+        error: "unknown",
+        success: false,
+      };
+    }
+
     return {
-      product: toProduct(data),
+      product: toProduct(parsedProduct.data),
       success: true,
     };
   }

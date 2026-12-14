@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -14,6 +14,8 @@ const projectId = manifest.vercel.targets.staging.projectId;
 const orgId = manifest.vercel.orgId;
 const projectName = manifest.vercel.targets.staging.projectName;
 const commitSha = "a".repeat(40);
+const treeSha = "c".repeat(40);
+const releaseMigration = "20261213120000_create_stock_balances.sql";
 const deploymentId = "dpl_StagingRollout123";
 const accessToken = "supabase-token-sentinel";
 const databasePassword = "database-password-sentinel";
@@ -160,6 +162,277 @@ describe("runStagingRollout", () => {
     expect(runCommand).not.toHaveBeenCalled();
   });
 
+  test("release dry-run is pinned to a clean develop checkout and the allowlisted migration", async () => {
+    const beforeRelease = preReleaseVersions();
+    const managementClient = createSupabaseClient({
+      afterMigrationVersions: [...beforeRelease, releaseMigration.slice(0, 14)],
+      migrationVersions: beforeRelease,
+    });
+    let migrationNames: string[] = [];
+    let releaseContents = "";
+    const runCommand = vi.fn<RunCommand>((_command, args) => {
+      const migrationsRoot = join(readWorkdir(args), "supabase", "migrations");
+      migrationNames = readdirSync(migrationsRoot);
+      releaseContents = readFileSync(
+        join(migrationsRoot, releaseMigration),
+        "utf8",
+      );
+      return {
+        status: 0,
+        stderr: "",
+        stdout: migrationPlan(releaseMigration),
+      };
+    });
+
+    await expect(
+      run({
+        args: releaseArguments(),
+        environment: databaseEnvironment(),
+        managementClient,
+        readLocalCommit: async () => commitSha,
+        readLocalTree: async () => treeSha,
+        readWorkingTreeStatus: async () => "",
+        resolveSourceCommit: async () => commitSha,
+        readReleaseTree: async () => ({
+          configToml: 'project_id = "approved"\n',
+          migrations: releaseTreeFixture().migrations.map((migration) =>
+            migration.fileName === releaseMigration
+              ? { ...migration, contents: "-- approved immutable SQL\n" }
+              : migration,
+          ),
+          releaseAllowedSigners: releaseTreeFixture().releaseAllowedSigners,
+        }),
+        runCommand,
+      }),
+    ).resolves.toMatchObject({
+      commitSha,
+      migration: releaseMigration,
+      mode: "dry-run",
+      phase: "apply-release",
+      treeSha,
+    });
+    expect(runCommand).toHaveBeenCalledTimes(1);
+    expect(runCommand.mock.calls[0][1]).toContain("--dry-run");
+    expect(migrationNames).toContain(releaseMigration);
+    expect(releaseContents).toBe("-- approved immutable SQL\n");
+  });
+
+  test("release applies only after exact staging and migration confirmations", async () => {
+    const beforeRelease = preReleaseVersions();
+    const managementClient = createSupabaseClient({
+      afterMigrationVersions: [...beforeRelease, releaseMigration.slice(0, 14)],
+      migrationVersions: beforeRelease,
+    });
+    const runCommand = commandRunner(migrationPlan(releaseMigration));
+
+    await expect(
+      run({
+        args: [
+          ...releaseArguments(),
+          "--execute",
+          "--confirm-project",
+          projectRef,
+          "--confirm-migration",
+          releaseMigration,
+        ],
+        environment: databaseEnvironment(),
+        managementClient,
+        readLocalCommit: async () => commitSha,
+        readLocalTree: async () => treeSha,
+        readWorkingTreeStatus: async () => "",
+        resolveSourceCommit: async () => commitSha,
+        runCommand,
+      }),
+    ).resolves.toMatchObject({
+      migration: releaseMigration,
+      mode: "executed",
+      phase: "apply-release",
+    });
+    expect(runCommand).toHaveBeenCalledTimes(2);
+    expect(runCommand.mock.calls[0][1]).toContain("--dry-run");
+    expect(runCommand.mock.calls[1][1]).toContain("--yes");
+  });
+
+  test.each([
+    ["dirty checkout", async () => " M package.json", async () => treeSha],
+    ["different tree", async () => "", async () => "d".repeat(40)],
+  ])(
+    "release rejects a %s before reading staging",
+    async (_case, readStatus, readTree) => {
+      const managementClient = createSupabaseClient();
+      const runCommand = vi.fn<RunCommand>();
+
+      await expect(
+        run({
+          args: releaseArguments(),
+          environment: databaseEnvironment(),
+          managementClient,
+          readLocalCommit: async () => commitSha,
+          readLocalTree: readTree,
+          readWorkingTreeStatus: readStatus,
+          resolveSourceCommit: async () => commitSha,
+          runCommand,
+        }),
+      ).rejects.toThrow(/working tree must be clean|approved tree/i);
+      expect(managementClient.getProject).not.toHaveBeenCalled();
+      expect(runCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  test("release rejects an unexpected migration and resumes when already applied", async () => {
+    const beforeRelease = preReleaseVersions();
+    const identity = {
+      readLocalCommit: async () => commitSha,
+      readLocalTree: async () => treeSha,
+      readWorkingTreeStatus: async () => "",
+      resolveSourceCommit: async () => commitSha,
+    };
+    const unexpectedRunner = commandRunner(
+      migrationPlan(releaseMigration, "20270101000000_unexpected.sql"),
+    );
+
+    await expect(
+      run({
+        args: releaseArguments(),
+        environment: databaseEnvironment(),
+        managementClient: createSupabaseClient({
+          migrationVersions: beforeRelease,
+        }),
+        runCommand: unexpectedRunner,
+        ...identity,
+      }),
+    ).rejects.toThrow(/unexpected migration plan/i);
+    expect(unexpectedRunner).toHaveBeenCalledTimes(1);
+
+    const appliedClient = createSupabaseClient({
+      migrationVersions: [...beforeRelease, releaseMigration.slice(0, 14)],
+    });
+    const resumedRunner = vi.fn<RunCommand>();
+    await expect(
+      run({
+        args: releaseArguments(),
+        environment: databaseEnvironment(),
+        managementClient: appliedClient,
+        runCommand: resumedRunner,
+        ...identity,
+      }),
+    ).resolves.toMatchObject({
+      mode: "already-applied",
+      phase: "apply-release",
+      treeSha,
+    });
+    expect(resumedRunner).not.toHaveBeenCalled();
+  });
+
+  test("persists staging release evidence only after the exact migration, deployment, audit and remote smoke", async () => {
+    const evidenceDirectory = await createTemporaryRoot();
+    const evidencePath = join(evidenceDirectory, "staging-release.json");
+    const managementClient = createSupabaseClient({
+      migrationVersions: [
+        ...preReleaseVersions(),
+        releaseMigration.slice(0, 14),
+      ],
+    });
+    const stockBalanceVerifier = vi.fn().mockResolvedValue({
+      environment: "staging",
+      mismatchCount: 0,
+      movementCount: 1_001,
+      negativeBalanceCount: 0,
+      projectedBalanceCount: 1,
+      projectRef,
+    });
+    const remoteSmokeRunner = vi.fn().mockResolvedValue({
+      bypassesAfter: 0,
+      commitSha,
+      deploymentId,
+      deploymentUrl: "https://roberto-staging-rollout.vercel.app",
+      smokeStatus: "passed",
+      sourceRef: "develop",
+    });
+
+    await expect(
+      run({
+        args: [
+          "--phase",
+          "attest-release",
+          "--source-ref",
+          "develop",
+          "--commit-sha",
+          commitSha,
+          "--tree-sha",
+          treeSha,
+          "--deployment-id",
+          deploymentId,
+          "--evidence-output",
+          evidencePath,
+          "--execute",
+          "--confirm-project",
+          projectId,
+          "--confirm-database-ref",
+          projectRef,
+        ],
+        environment: {
+          ...databaseEnvironment(),
+          VERCEL_TOKEN: vercelToken,
+        },
+        managementClient,
+        readLocalCommit: async () => commitSha,
+        readLocalTree: async () => treeSha,
+        readWorkingTreeStatus: async () => "",
+        remoteSmokeRunner,
+        resolveSourceCommit: async () => commitSha,
+        stockBalanceVerifier,
+        vercelClient: createVercelClient(),
+      }),
+    ).resolves.toMatchObject({
+      commitSha,
+      deploymentId,
+      mode: "attested",
+      phase: "attest-release",
+      treeSha,
+    });
+
+    expect(JSON.parse(readFileSync(evidencePath, "utf8"))).toMatchObject({
+      commitSha,
+      deploymentId,
+      migration: releaseMigration,
+      migrationRecorded: true,
+      projectRef,
+      remoteSmoke: {
+        bypassesAfter: 0,
+        commitSha,
+        deploymentId,
+        status: "passed",
+      },
+      stockAudit: {
+        exerciseOverLimit: true,
+        mismatchCount: 0,
+        status: "passed",
+      },
+      treeSha,
+    });
+    expect(stockBalanceVerifier).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmation: projectRef,
+        environment: "staging",
+        exerciseOverLimit: true,
+      }),
+    );
+    expect(remoteSmokeRunner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "--execute",
+          "--confirm-project",
+          projectId,
+          "--deployment-id",
+          deploymentId,
+          "--commit-sha",
+          commitSha,
+        ]),
+      }),
+    );
+  });
+
   test("deployment is pinned to the exact develop SHA and gets a stable alias", async () => {
     const vercelClient = createVercelClient();
     const runCommand = vi.fn<RunCommand>(() => ({
@@ -192,8 +465,7 @@ describe("runStagingRollout", () => {
       ["ls-remote", "origin", "refs/heads/develop"],
       {
         environment: {
-          VERCEL_TOKEN: undefined,
-          VERCEL_OIDC_TOKEN: undefined,
+          GIT_NO_REPLACE_OBJECTS: "1",
         },
       },
     );
@@ -471,15 +743,41 @@ function run({
   args = [],
   environment = {},
   managementClient,
+  readLocalCommit,
+  readLocalTree,
+  readReleaseTree,
+  readWorkingTreeStatus,
+  remoteSmokeRunner,
   resolveSourceCommit,
   runCommand,
+  stockBalanceVerifier,
   vercelClient,
 }: {
   args?: string[];
   environment?: Record<string, string>;
   managementClient?: ReturnType<typeof createSupabaseClient>;
+  readLocalCommit?: () => Promise<string>;
+  readLocalTree?: () => Promise<string>;
+  readReleaseTree?: () => Promise<ReturnType<typeof releaseTreeFixture>>;
+  readWorkingTreeStatus?: () => Promise<string>;
+  remoteSmokeRunner?: () => Promise<{
+    bypassesAfter: 0;
+    commitSha: string;
+    deploymentId: string;
+    deploymentUrl: string;
+    smokeStatus: "passed";
+    sourceRef: "develop";
+  }>;
   resolveSourceCommit?: ResolveSourceCommit;
   runCommand?: RunCommand;
+  stockBalanceVerifier?: () => Promise<{
+    environment: "staging";
+    mismatchCount: 0;
+    movementCount: number;
+    negativeBalanceCount: 0;
+    projectedBalanceCount: number;
+    projectRef: string;
+  }>;
   vercelClient?: ReturnType<typeof createVercelClient>;
 } = {}) {
   return runStagingRollout({
@@ -487,13 +785,60 @@ function run({
     environment,
     manifest,
     managementClient,
+    readLocalCommit,
+    readLocalTree,
+    readReleaseTree: readReleaseTree ?? (async () => releaseTreeFixture()),
+    readWorkingTreeStatus,
+    remoteSmokeRunner:
+      remoteSmokeRunner ??
+      (async () => ({
+        bypassesAfter: 0,
+        commitSha,
+        deploymentId,
+        deploymentUrl: "https://roberto-staging-rollout.vercel.app",
+        smokeStatus: "passed",
+        sourceRef: "develop" as const,
+      })),
     repoRoot: resolve("."),
     resolveSourceCommit,
     runCommand,
+    evidenceSigner: async ({ filePath }: { filePath: string }) => {
+      await writeFile(`${filePath}.sig`, "test-signature", "utf8");
+    },
+    evidenceSignatureVerifier: async () => undefined,
+    stockBalanceVerifier:
+      stockBalanceVerifier ??
+      (async () => ({
+        environment: "staging" as const,
+        mismatchCount: 0,
+        movementCount: 1_001,
+        negativeBalanceCount: 0,
+        projectedBalanceCount: 1,
+        projectRef,
+      })),
     tempRoot: createTemporaryRoot,
     vercelClient,
     wait: async () => undefined,
   });
+}
+
+function releaseTreeFixture() {
+  return {
+    configToml: readFileSync(resolve("supabase/config.toml"), "utf8"),
+    migrations: readdirSync(resolve("supabase/migrations"))
+      .filter((fileName) => /^\d{14}_.+\.sql$/.test(fileName))
+      .map((fileName) => ({
+        contents: readFileSync(
+          resolve("supabase/migrations", fileName),
+          "utf8",
+        ),
+        fileName,
+      })),
+    releaseAllowedSigners: readFileSync(
+      resolve("config/release-allowed-signers"),
+      "utf8",
+    ),
+  };
 }
 
 async function createTemporaryRoot() {
@@ -683,6 +1028,14 @@ function commandRunner(stdout: string) {
   return vi.fn<RunCommand>(() => ({ status: 0, stderr: "", stdout }));
 }
 
+function migrationPlan(...migrations: string[]) {
+  return [
+    "DRY RUN: migrations will *not* be pushed to the database.",
+    "Would push these migrations:",
+    ...migrations.map((migration) => `Would apply migration ${migration}`),
+  ].join("\n");
+}
+
 function readWorkdir(args: string[]) {
   const index = args.indexOf("--workdir");
   if (index === -1) throw new Error("Missing test workdir");
@@ -694,6 +1047,26 @@ function databaseEnvironment() {
     SUPABASE_ACCESS_TOKEN: accessToken,
     SUPABASE_DB_PASSWORD: databasePassword,
   };
+}
+
+function preReleaseVersions() {
+  return readdirSync(resolve("supabase/migrations"))
+    .filter((fileName) => /^\d{14}_.+\.sql$/.test(fileName))
+    .map((fileName) => fileName.slice(0, 14))
+    .filter((version) => version < releaseMigration.slice(0, 14));
+}
+
+function releaseArguments() {
+  return [
+    "--phase",
+    "apply-release",
+    "--source-ref",
+    "develop",
+    "--commit-sha",
+    commitSha,
+    "--tree-sha",
+    treeSha,
+  ];
 }
 
 function cutoverArguments() {

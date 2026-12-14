@@ -3,23 +3,28 @@ import { describe, expect, it } from "vitest";
 import type { CurrentUserProfileRepository } from "@/modules/auth/application/current-user-profile-repository";
 
 import type { StockMovement } from "../domain/stock-movement";
-import type { StockMovementRepository } from "../application/stock-movement-repository";
+import type {
+  StockAdjustmentRepository,
+  StockBalanceRepository,
+} from "../application/stock-movement-repository";
 import { adjustStockActionService } from "./adjust-stock-action-service";
 
-class FakeStockMovementRepository implements StockMovementRepository {
+class FakeStockMovementRepository
+  implements StockBalanceRepository, StockAdjustmentRepository
+{
   public savedMovement?: StockMovement;
 
-  constructor(private readonly movements: StockMovement[] = []) {}
+  constructor(private readonly balance = 0) {}
 
-  async listAll(): Promise<StockMovement[]> {
-    return this.movements;
+  async listBalances() {
+    return { balances: [], success: true as const };
   }
 
-  async listByProductId(): Promise<StockMovement[]> {
-    return this.movements;
+  async findBalanceByProductId() {
+    return { balance: this.balance, success: true as const };
   }
 
-  async save(movement: StockMovement) {
+  async recordAdjustment(movement: StockMovement) {
     this.savedMovement = movement;
 
     return {
@@ -62,9 +67,7 @@ describe("adjustStockActionService", () => {
   });
 
   it("creates manual adjustments", async () => {
-    const stockMovementRepository = new FakeStockMovementRepository([
-      createMovement({ quantityChange: 8 }),
-    ]);
+    const stockMovementRepository = new FakeStockMovementRepository(8);
 
     const result = await adjustStockActionService(
       {},
@@ -172,15 +175,4 @@ function createFormData(input: {
   formData.set("type", input.type);
 
   return formData;
-}
-
-function createMovement(overrides: Partial<StockMovement> = {}): StockMovement {
-  return {
-    createdAt: new Date("2026-06-10T11:00:00.000Z"),
-    id: "existing-movement-1",
-    productId: "product-1",
-    quantityChange: 8,
-    type: "initial_adjustment",
-    ...overrides,
-  };
 }

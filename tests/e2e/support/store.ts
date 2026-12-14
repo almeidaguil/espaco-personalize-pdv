@@ -3,6 +3,70 @@ import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+const stockBalanceScaleMovementCount = 1_001;
+
+export type StockBalanceScaleFixture = {
+  expectedQuantity: number;
+  movementIds: string[];
+  productId: string;
+  productName: string;
+  productSku: string;
+};
+
+export function buildStockBalanceScaleFixture(): StockBalanceScaleFixture {
+  const identifier = randomUUID();
+
+  return {
+    expectedQuantity: 1_000,
+    movementIds: Array.from({ length: stockBalanceScaleMovementCount }, () =>
+      randomUUID(),
+    ),
+    productId: randomUUID(),
+    productName: `Produto escala E2E ${identifier}`,
+    productSku: `SCALE-${identifier}`.toUpperCase(),
+  };
+}
+
+export async function insertStockBalanceScaleFixture(
+  client: SupabaseClient,
+  fixture: StockBalanceScaleFixture,
+) {
+  const { error: productError } = await client.from("products").insert({
+    id: fixture.productId,
+    is_active: true,
+    name: fixture.productName,
+    price_in_cents: 1_500,
+    sku: fixture.productSku,
+  });
+  if (productError) {
+    throw new Error("Failed to create the stock balance scale product.");
+  }
+
+  const movements = fixture.movementIds.map((id, index) => ({
+    created_at:
+      index === 0 ? "2000-01-01T00:00:00.000Z" : "2099-01-01T00:00:00.000Z",
+    id,
+    product_id: fixture.productId,
+    quantity_change: index === 0 ? 2_000 : -1,
+    type: index === 0 ? "initial_adjustment" : "manual_adjustment",
+  }));
+
+  for (let start = 0; start < movements.length; start += 250) {
+    const { error: movementError } = await client
+      .from("stock_movements")
+      .insert(movements.slice(start, start + 250));
+    if (movementError) {
+      throw new Error("Failed to create the stock balance scale movements.");
+    }
+  }
+}
+
+export async function createStockBalanceScaleFixture(client: SupabaseClient) {
+  const fixture = buildStockBalanceScaleFixture();
+  await insertStockBalanceScaleFixture(client, fixture);
+  return fixture;
+}
+
 export async function createTestProductWithStock(
   adminPage: Page,
   quantity: number,

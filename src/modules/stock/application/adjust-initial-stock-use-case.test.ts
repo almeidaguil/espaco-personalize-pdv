@@ -3,30 +3,41 @@ import { describe, expect, it } from "vitest";
 import type { StockMovement } from "../domain/stock-movement";
 import { adjustInitialStockUseCase } from "./adjust-initial-stock-use-case";
 import type {
+  FindStockBalanceResult,
   SaveStockMovementResult,
-  StockMovementRepository,
+  StockAdjustmentRepository,
+  StockBalanceRepository,
 } from "./stock-movement-repository";
 
-class FakeStockMovementRepository implements StockMovementRepository {
+class FakeStockMovementRepository
+  implements StockBalanceRepository, StockAdjustmentRepository
+{
   public listedProductId?: string;
   public savedMovement?: StockMovement;
 
   constructor(
-    private readonly movements: StockMovement[] = [],
+    private readonly balanceResult: FindStockBalanceResult = {
+      balance: 0,
+      success: true,
+    },
     private readonly saveResult?: SaveStockMovementResult,
   ) {}
 
-  async listAll(): Promise<StockMovement[]> {
-    return this.movements;
+  async listBalances() {
+    return { balances: [], success: true as const };
   }
 
-  async listByProductId(productId: string): Promise<StockMovement[]> {
+  async findBalanceByProductId(
+    productId: string,
+  ): Promise<FindStockBalanceResult> {
     this.listedProductId = productId;
 
-    return this.movements;
+    return this.balanceResult;
   }
 
-  async save(movement: StockMovement): Promise<SaveStockMovementResult> {
+  async recordAdjustment(
+    movement: StockMovement,
+  ): Promise<SaveStockMovementResult> {
     this.savedMovement = movement;
 
     return (
@@ -40,9 +51,10 @@ class FakeStockMovementRepository implements StockMovementRepository {
 
 describe("adjustInitialStockUseCase", () => {
   it("creates an initial stock movement and returns the new balance", async () => {
-    const repository = new FakeStockMovementRepository([
-      createMovement({ quantityChange: 2 }),
-    ]);
+    const repository = new FakeStockMovementRepository({
+      balance: 2,
+      success: true,
+    });
 
     const result = await adjustInitialStockUseCase(
       {
@@ -103,10 +115,13 @@ describe("adjustInitialStockUseCase", () => {
   });
 
   it("maps persistence errors", async () => {
-    const repository = new FakeStockMovementRepository([], {
-      error: "unknown",
-      success: false,
-    });
+    const repository = new FakeStockMovementRepository(
+      { balance: 0, success: true },
+      {
+        error: "unknown",
+        success: false,
+      },
+    );
 
     const result = await adjustInitialStockUseCase(
       {
@@ -125,15 +140,26 @@ describe("adjustInitialStockUseCase", () => {
       success: false,
     });
   });
-});
 
-function createMovement(overrides: Partial<StockMovement> = {}): StockMovement {
-  return {
-    createdAt: new Date("2026-06-10T12:00:00.000Z"),
-    id: "movement-existing",
-    productId: "product-1",
-    quantityChange: 1,
-    type: "manual_adjustment",
-    ...overrides,
-  };
-}
+  it("does not create initial stock when the balance read fails", async () => {
+    const repository = new FakeStockMovementRepository({
+      error: "unknown",
+      success: false,
+    });
+
+    const result = await adjustInitialStockUseCase(
+      { productId: "product-1", quantity: 10 },
+      {
+        generateStockMovementId: () => "movement-1",
+        getCurrentDate: () => new Date("2026-06-10T12:00:00.000Z"),
+        stockMovementRepository: repository,
+      },
+    );
+
+    expect(result).toEqual({
+      formError: "Nao foi possivel confirmar o saldo do produto.",
+      success: false,
+    });
+    expect(repository.savedMovement).toBeUndefined();
+  });
+});

@@ -17,11 +17,7 @@ import type {
 } from "@/modules/products/application/product-repository";
 import { Money } from "@/modules/products/domain/money";
 import type { Product } from "@/modules/products/domain/product";
-import type {
-  SaveStockMovementResult,
-  StockMovementRepository,
-} from "@/modules/stock/application/stock-movement-repository";
-import type { StockMovement } from "@/modules/stock/domain/stock-movement";
+import type { StockBalanceRepository } from "@/modules/stock/application/stock-movement-repository";
 
 import type {
   SaleRepository,
@@ -109,20 +105,13 @@ class FakeProductRepository implements ProductRepository {
   }
 }
 
-class FakeStockMovementRepository implements StockMovementRepository {
-  async listAll(): Promise<StockMovement[]> {
-    return [];
+class FakeStockMovementRepository implements StockBalanceRepository {
+  async findBalanceByProductId() {
+    return { balance: 3, success: true as const };
   }
 
-  async listByProductId(): Promise<StockMovement[]> {
-    return [createStockMovement()];
-  }
-
-  async save(movement: StockMovement): Promise<SaveStockMovementResult> {
-    return {
-      movement,
-      success: true,
-    };
+  async listBalances() {
+    return { balances: [], success: true as const };
   }
 }
 
@@ -279,16 +268,6 @@ function createProduct(): Product {
     name: "Chaveiro Polvo",
     price: Money.fromReais(15),
     sku: "CHAVEIRO-001",
-  };
-}
-
-function createStockMovement(): StockMovement {
-  return {
-    createdAt: new Date("2026-07-10T09:00:00.000Z"),
-    id: "stock-movement-1",
-    productId: "product-1",
-    quantityChange: 3,
-    type: "manual_adjustment",
   };
 }
 

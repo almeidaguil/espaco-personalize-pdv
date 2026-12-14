@@ -45,6 +45,10 @@ test("production redirects unauthenticated users and permits only read-only admi
       page.getByRole("heading", { level: 1, name: route.heading }).first(),
     ).toBeVisible();
   }
+  await page.goto("/stock", { waitUntil: "domcontentloaded" });
+  await expect(
+    page.getByRole("heading", { level: 2, name: "Estoque atual" }),
+  ).toBeVisible();
   expect(loginPostCount).toBe(1);
   expect(mutatingRequests).toEqual([]);
 });

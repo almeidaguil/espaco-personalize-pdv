@@ -13,6 +13,7 @@ import {
   type SupabaseProductClient,
 } from "@/modules/products/infra/supabase-product-repository";
 import { listStockMovementsSummaryUseCase } from "@/modules/stock/application/list-stock-movements-summary-use-case";
+import type { StockMovementType } from "@/modules/stock/domain/stock-movement";
 import {
   SupabaseStockMovementRepository,
   type SupabaseStockMovementClient,
@@ -35,7 +36,22 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-export default async function StockPage() {
+type StockPageProps = {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+};
+
+const movementPageSize = 8;
+const movementTypes = new Set<StockMovementType>([
+  "initial_adjustment",
+  "manual_adjustment",
+  "sale",
+  "sale_cancellation",
+]);
+
+export default async function StockPage({ searchParams }: StockPageProps = {}) {
+  const query = (await searchParams) ?? {};
+  const movementPage = parsePositiveInteger(query.movementPage) ?? 1;
+  const movementType = parseMovementType(query.movementType);
   const supabaseClient = await createSupabaseServerClient();
   const authorization = await requireAdminUseCase(
     new SupabaseCurrentUserProfileRepository(
@@ -59,6 +75,9 @@ export default async function StockPage() {
   });
 
   const summaryResult = await listStockMovementsSummaryUseCase({
+    movementPage,
+    movementPageSize,
+    ...(movementType ? { movementType } : {}),
     productRepository,
     stockMovementRepository,
   });
@@ -159,11 +178,32 @@ export default async function StockPage() {
       ) : (
         <StockMovementsOverview
           balances={summaryResult.balances}
+          movementPage={summaryResult.movementPage}
+          movementPageSize={summaryResult.movementPageSize}
+          movementTotalCount={summaryResult.movementTotalCount}
+          movementType={summaryResult.movementType}
           movements={summaryResult.movements}
         />
       )}
     </PageShell>
   );
+}
+
+function parsePositiveInteger(
+  value: string | string[] | undefined,
+): number | undefined {
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function parseMovementType(
+  value: string | string[] | undefined,
+): StockMovementType | undefined {
+  return typeof value === "string" &&
+    movementTypes.has(value as StockMovementType)
+    ? (value as StockMovementType)
+    : undefined;
 }
 
 function toActiveProductOptions(
