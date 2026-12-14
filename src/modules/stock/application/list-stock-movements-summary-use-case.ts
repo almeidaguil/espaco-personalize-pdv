@@ -1,12 +1,15 @@
 import type { ProductRepository } from "@/modules/products/application/product-repository";
 import type { Product } from "@/modules/products/domain/product";
 
-import { calculateStockBalance } from "../domain/stock-balance";
 import type {
   StockMovement,
   StockMovementType,
 } from "../domain/stock-movement";
-import type { StockMovementRepository } from "./stock-movement-repository";
+import type {
+  StockBalance,
+  StockBalanceRepository,
+  StockMovementHistoryRepository,
+} from "./stock-movement-repository";
 
 export type StockMovementSummaryItem = {
   createdAt: Date;
@@ -26,6 +29,10 @@ export type StockProductBalanceSummary = {
 export type ListStockMovementsSummaryResult =
   | {
       balances: StockProductBalanceSummary[];
+      movementPage: number;
+      movementPageSize: number;
+      movementTotalCount: number;
+      movementType?: StockMovementType;
       movements: StockMovementSummaryItem[];
       success: true;
     }
@@ -35,13 +42,20 @@ export type ListStockMovementsSummaryResult =
     };
 
 type ListStockMovementsSummaryDependencies = {
+  movementPage?: number;
+  movementPageSize?: number;
+  movementType?: StockMovementType;
   productRepository: ProductRepository;
-  stockMovementRepository: StockMovementRepository;
+  stockMovementRepository: StockBalanceRepository &
+    StockMovementHistoryRepository;
 };
 
 export async function listStockMovementsSummaryUseCase({
   productRepository,
   stockMovementRepository,
+  movementPage = 1,
+  movementPageSize = 8,
+  movementType,
 }: ListStockMovementsSummaryDependencies): Promise<ListStockMovementsSummaryResult> {
   const productResult = await productRepository.list();
 
@@ -55,11 +69,56 @@ export async function listStockMovementsSummaryUseCase({
   const productsById = new Map(
     productResult.products.map((product) => [product.id, product]),
   );
-  const movements = await stockMovementRepository.listAll();
+  const [balancesResult, initialMovementsResult] = await Promise.all([
+    stockMovementRepository.listBalances(),
+    stockMovementRepository.listPage({
+      page: movementPage,
+      pageSize: movementPageSize,
+      ...(movementType ? { type: movementType } : {}),
+    }),
+  ]);
+
+  if (!balancesResult.success) {
+    return {
+      formError: "Nao foi possivel carregar os saldos de estoque.",
+      success: false,
+    };
+  }
+
+  if (!initialMovementsResult.success) {
+    return {
+      formError: "Nao foi possivel carregar o historico de estoque.",
+      success: false,
+    };
+  }
+
+  let movementsResult = initialMovementsResult;
+  const lastMovementPage = Math.max(
+    1,
+    Math.ceil(movementsResult.totalCount / movementsResult.pageSize),
+  );
+  if (movementsResult.page > lastMovementPage) {
+    const lastPageResult = await stockMovementRepository.listPage({
+      page: lastMovementPage,
+      pageSize: movementPageSize,
+      ...(movementType ? { type: movementType } : {}),
+    });
+    if (!lastPageResult.success) {
+      return {
+        formError: "Nao foi possivel carregar o historico de estoque.",
+        success: false,
+      };
+    }
+    movementsResult = lastPageResult;
+  }
 
   return {
-    balances: buildBalanceSummaries(productResult.products, movements),
-    movements: movements.map((movement) =>
+    balances: buildBalanceSummaries(balancesResult.balances, productsById),
+    movementPage: movementsResult.page,
+    movementPageSize: movementsResult.pageSize,
+    movementTotalCount: movementsResult.totalCount,
+    ...(movementType ? { movementType } : {}),
+    movements: movementsResult.movements.map((movement) =>
       toStockMovementSummaryItem(movement, productsById),
     ),
     success: true,
@@ -67,24 +126,22 @@ export async function listStockMovementsSummaryUseCase({
 }
 
 function buildBalanceSummaries(
-  products: Product[],
-  movements: StockMovement[],
+  balances: StockBalance[],
+  productsById: Map<string, Product>,
 ): StockProductBalanceSummary[] {
-  return products
-    .map((product) => {
-      const productMovements = movements.filter(
-        (movement) => movement.productId === product.id,
-      );
-
+  return balances
+    .map((balance) => {
+      const product = productsById.get(balance.productId);
       return {
-        productId: product.id,
-        productLabel: toProductLabel(product),
-        quantityOnHand: calculateStockBalance(productMovements),
+        productId: balance.productId,
+        productLabel: product ? toProductLabel(product) : "Produto removido",
+        quantityOnHand: balance.quantityOnHand,
       };
     })
-    .filter((summary) => summary.quantityOnHand !== 0)
-    .sort((first, second) =>
-      first.productLabel.localeCompare(second.productLabel, "pt-BR"),
+    .sort(
+      (first, second) =>
+        first.productLabel.localeCompare(second.productLabel, "pt-BR") ||
+        first.productId.localeCompare(second.productId),
     );
 }
 

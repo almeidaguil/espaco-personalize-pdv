@@ -1,7 +1,7 @@
 import type { CurrentUserProfileRepository } from "@/modules/auth/application/current-user-profile-repository";
 import type { CashSessionRepository } from "@/modules/cash/application/cash-session-repository";
 import type { ProductRepository } from "@/modules/products/application/product-repository";
-import type { StockMovementRepository } from "@/modules/stock/application/stock-movement-repository";
+import type { StockBalanceRepository } from "@/modules/stock/application/stock-movement-repository";
 import {
   logServerError,
   shouldLogUnexpectedActionError,
@@ -23,7 +23,7 @@ type CreateSaleActionServiceDependencies = {
   getCurrentDate: SaleDateProvider;
   productRepository: ProductRepository;
   saleRepository: SaleRepository;
-  stockMovementRepository: StockMovementRepository;
+  stockMovementRepository: StockBalanceRepository;
 };
 
 export async function createSaleActionService(

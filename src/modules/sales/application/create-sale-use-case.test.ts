@@ -18,10 +18,9 @@ import type {
 import { Money } from "@/modules/products/domain/money";
 import type { Product } from "@/modules/products/domain/product";
 import type {
-  SaveStockMovementResult,
-  StockMovementRepository,
+  FindStockBalanceResult,
+  StockBalanceRepository,
 } from "@/modules/stock/application/stock-movement-repository";
-import type { StockMovement } from "@/modules/stock/domain/stock-movement";
 
 import { createSaleUseCase } from "./create-sale-use-case";
 import type { SaleRepository, SaveSaleResult } from "./sale-repository";
@@ -120,24 +119,25 @@ class FakeProductRepository implements ProductRepository {
   }
 }
 
-class FakeStockMovementRepository implements StockMovementRepository {
-  constructor(private readonly movements: StockMovement[] = []) {}
+class FakeStockMovementRepository implements StockBalanceRepository {
+  public findProductIds: string[] = [];
 
-  async listAll(): Promise<StockMovement[]> {
-    return this.movements;
-  }
-
-  async listByProductId(productId: string): Promise<StockMovement[]> {
-    return this.movements.filter(
-      (movement) => movement.productId === productId,
-    );
-  }
-
-  async save(movement: StockMovement): Promise<SaveStockMovementResult> {
-    return {
-      movement,
+  constructor(
+    private readonly result: FindStockBalanceResult = {
+      balance: 0,
       success: true,
-    };
+    },
+  ) {}
+
+  async findBalanceByProductId(
+    productId: string,
+  ): Promise<FindStockBalanceResult> {
+    this.findProductIds.push(productId);
+    return this.result;
+  }
+
+  async listBalances() {
+    return { balances: [], success: true as const };
   }
 }
 
@@ -162,9 +162,10 @@ describe("createSaleUseCase", () => {
   it("finds the current operator cash session and uses it for the sale", async () => {
     const saleRepository = new FakeSaleRepository();
     const cashSessionRepository = new FakeCashSessionRepository();
-    const stockMovementRepository = new FakeStockMovementRepository([
-      createStockMovement(3),
-    ]);
+    const stockMovementRepository = new FakeStockMovementRepository({
+      balance: 3,
+      success: true,
+    });
 
     const result = await createSaleUseCase(createInput(), {
       cashSessionRepository,
@@ -201,9 +202,7 @@ describe("createSaleUseCase", () => {
       subtotalInCents: 3000,
       totalInCents: 3000,
     });
-    await expect(
-      stockMovementRepository.listByProductId("product-1"),
-    ).resolves.toHaveLength(1);
+    expect(stockMovementRepository.findProductIds).toEqual(["product-1"]);
   });
 
   it("rejects sales when there is no open cash session", async () => {
@@ -218,9 +217,10 @@ describe("createSaleUseCase", () => {
       getCurrentDate: () => new Date("2026-07-10T12:00:00.000Z"),
       productRepository,
       saleRepository: new FakeSaleRepository(),
-      stockMovementRepository: new FakeStockMovementRepository([
-        createStockMovement(3),
-      ]),
+      stockMovementRepository: new FakeStockMovementRepository({
+        balance: 3,
+        success: true,
+      }),
     });
 
     expect(result).toEqual({
@@ -242,9 +242,10 @@ describe("createSaleUseCase", () => {
       getCurrentDate: () => new Date("2026-07-10T12:00:00.000Z"),
       productRepository: new FakeProductRepository(),
       saleRepository,
-      stockMovementRepository: new FakeStockMovementRepository([
-        createStockMovement(3),
-      ]),
+      stockMovementRepository: new FakeStockMovementRepository({
+        balance: 3,
+        success: true,
+      }),
     });
 
     expect(result).toEqual({
@@ -268,9 +269,10 @@ describe("createSaleUseCase", () => {
         success: true,
       }),
       saleRepository: new FakeSaleRepository(),
-      stockMovementRepository: new FakeStockMovementRepository([
-        createStockMovement(3),
-      ]),
+      stockMovementRepository: new FakeStockMovementRepository({
+        balance: 3,
+        success: true,
+      }),
     });
 
     expect(result).toEqual({
@@ -287,15 +289,39 @@ describe("createSaleUseCase", () => {
       getCurrentDate: () => new Date("2026-07-10T12:00:00.000Z"),
       productRepository: new FakeProductRepository(),
       saleRepository: new FakeSaleRepository(),
-      stockMovementRepository: new FakeStockMovementRepository([
-        createStockMovement(1),
-      ]),
+      stockMovementRepository: new FakeStockMovementRepository({
+        balance: 1,
+        success: true,
+      }),
     });
 
     expect(result).toEqual({
       formError: "Estoque insuficiente para Chaveiro Polvo (CHAVEIRO-001).",
       success: false,
     });
+  });
+
+  it("blocks a sale when the projected balance cannot be confirmed", async () => {
+    const saleRepository = new FakeSaleRepository();
+    const result = await createSaleUseCase(createInput(), {
+      cashSessionRepository: new FakeCashSessionRepository(),
+      currentUserProfileRepository: createCurrentUserProfileRepository(),
+      generateSaleId: () => "sale-1",
+      getCurrentDate: () => new Date("2026-07-10T12:00:00.000Z"),
+      productRepository: new FakeProductRepository(),
+      saleRepository,
+      stockMovementRepository: new FakeStockMovementRepository({
+        error: "unknown",
+        success: false,
+      }),
+    });
+
+    expect(result).toEqual({
+      formError:
+        "Nao foi possivel confirmar o estoque de Chaveiro Polvo (CHAVEIRO-001).",
+      success: false,
+    });
+    expect(saleRepository.savedSale).toBeUndefined();
   });
 
   it("rejects insufficient payments", async () => {
@@ -316,9 +342,10 @@ describe("createSaleUseCase", () => {
         getCurrentDate: () => new Date("2026-07-10T12:00:00.000Z"),
         productRepository: new FakeProductRepository(),
         saleRepository: new FakeSaleRepository(),
-        stockMovementRepository: new FakeStockMovementRepository([
-          createStockMovement(3),
-        ]),
+        stockMovementRepository: new FakeStockMovementRepository({
+          balance: 3,
+          success: true,
+        }),
       },
     );
 
@@ -348,9 +375,10 @@ describe("createSaleUseCase", () => {
         getCurrentDate: () => new Date("2026-07-10T12:00:00.000Z"),
         productRepository: new FakeProductRepository(),
         saleRepository,
-        stockMovementRepository: new FakeStockMovementRepository([
-          createStockMovement(3),
-        ]),
+        stockMovementRepository: new FakeStockMovementRepository({
+          balance: 3,
+          success: true,
+        }),
       },
     );
 
@@ -386,9 +414,10 @@ describe("createSaleUseCase", () => {
         getCurrentDate: () => new Date("2026-07-10T12:00:00.000Z"),
         productRepository: new FakeProductRepository(),
         saleRepository,
-        stockMovementRepository: new FakeStockMovementRepository([
-          createStockMovement(3),
-        ]),
+        stockMovementRepository: new FakeStockMovementRepository({
+          balance: 3,
+          success: true,
+        }),
       },
     );
 
@@ -423,9 +452,10 @@ describe("createSaleUseCase", () => {
         getCurrentDate: () => new Date("2026-07-10T12:00:00.000Z"),
         productRepository: new FakeProductRepository(),
         saleRepository,
-        stockMovementRepository: new FakeStockMovementRepository([
-          createStockMovement(3),
-        ]),
+        stockMovementRepository: new FakeStockMovementRepository({
+          balance: 3,
+          success: true,
+        }),
       },
     );
 
@@ -453,9 +483,10 @@ describe("createSaleUseCase", () => {
         getCurrentDate: () => new Date("2026-07-10T12:00:00.000Z"),
         productRepository: new FakeProductRepository(),
         saleRepository,
-        stockMovementRepository: new FakeStockMovementRepository([
-          createStockMovement(3),
-        ]),
+        stockMovementRepository: new FakeStockMovementRepository({
+          balance: 3,
+          success: true,
+        }),
       },
     );
 
@@ -515,15 +546,5 @@ function createProduct(): Product {
     name: "Chaveiro Polvo",
     price: Money.fromReais(15),
     sku: "CHAVEIRO-001",
-  };
-}
-
-function createStockMovement(quantityChange: number): StockMovement {
-  return {
-    createdAt: new Date("2026-07-10T09:00:00.000Z"),
-    id: `stock-movement-${quantityChange}`,
-    productId: "product-1",
-    quantityChange,
-    type: "manual_adjustment",
   };
 }

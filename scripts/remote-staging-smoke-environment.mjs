@@ -1,7 +1,11 @@
 import { buildSupabaseUrl } from "./supabase-management-client.mjs";
 import { resolveRemoteTarget } from "./remote-environment-policy.mjs";
 
-export function resolveRemoteStagingSmokeEnvironment(environment, manifest) {
+export function resolveRemoteStagingSmokeEnvironment(
+  environment,
+  manifest,
+  { expectedBaseUrl = environment.STAGING_SMOKE_DEPLOYMENT_URL } = {},
+) {
   const vercelTarget = resolveRemoteTarget(manifest, {
     environment: "staging",
     provider: "vercel",
@@ -17,6 +21,7 @@ export function resolveRemoteStagingSmokeEnvironment(environment, manifest) {
     "E2E_BASE_URL",
     "NEXT_PUBLIC_SUPABASE_URL",
     "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+    "SUPABASE_SECRET_KEY",
     "STAGING_ADMIN_EMAIL",
     "STAGING_ADMIN_PASSWORD",
     "VERCEL_AUTOMATION_BYPASS_SECRET",
@@ -32,12 +37,11 @@ export function resolveRemoteStagingSmokeEnvironment(environment, manifest) {
       "The Vercel staging URL must be registered for remote smoke.",
     );
   }
-  const expectedBaseUrl = new URL(vercelTarget.siteUrl);
+  const approvedBaseUrl = parseUrl(expectedBaseUrl ?? vercelTarget.siteUrl);
   if (
     baseUrl.protocol !== "https:" ||
-    baseUrl.hostname !== expectedBaseUrl.hostname ||
-    baseUrl.username ||
-    baseUrl.password
+    !baseUrl.hostname.endsWith(".vercel.app") ||
+    baseUrl.href !== new URL("/", approvedBaseUrl).href
   ) {
     throw new Error(
       "E2E_BASE_URL must use the approved HTTPS Vercel staging hostname.",

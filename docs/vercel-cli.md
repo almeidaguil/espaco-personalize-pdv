@@ -152,6 +152,40 @@ Execute o fluxo a partir do checkout do commit integrado em `develop`. Os
 comandos são dry-run por padrão, exceto `verify`, que é somente leitura e
 consulta os metadados remotos sem exigir `--execute`.
 
+### Release 2.4.1: saldo de estoque
+
+Para a release `2.4.1`, use exclusivamente `apply-release` para a migration de
+saldo. As fases `apply-foundation` e `apply-cutover` abaixo documentam o corte
+financeiro histórico e não devem ser repetidas nesta release.
+
+No checkout limpo do SHA integrado em `develop`, registre o commit e a árvore:
+
+```powershell
+$commitSha = (git rev-parse HEAD).Trim()
+$treeSha = (git rev-parse 'HEAD^{tree}').Trim()
+if (git status --porcelain=v1 --untracked-files=all) { throw 'Checkout sujo.' }
+npm.cmd run ops:rollout-staging -- --phase apply-release --source-ref develop --commit-sha $commitSha --tree-sha $treeSha
+npm.cmd run ops:rollout-staging -- --phase apply-release --source-ref develop --commit-sha $commitSha --tree-sha $treeSha --execute --confirm-project otsxpchqtfypxgzjzrxs --confirm-migration 20261213120000_create_stock_balances.sql
+```
+
+O primeiro comando consulta o alvo e executa o dry-run sem escrever. O segundo
+exige o mesmo `HEAD`, árvore e ref remoto e monta o bundle diretamente dos
+objetos do commit no Git, sem copiar SQL do diretório de trabalho. Ele aceita somente
+`20261213120000_create_stock_balances.sql` e confirma a versão registrada. Em
+seguida, faça deploy, verify, auditoria de saldos e smoke remoto usando o mesmo
+SHA e a mesma árvore. Depois da migration, deploy e verify, execute os gates e
+persista a atestação assinada fora do repositório:
+
+```powershell
+npm.cmd run ops:rollout-staging -- --phase attest-release --source-ref develop --commit-sha $commitSha --tree-sha $treeSha --deployment-id <deployment-id> --evidence-output <arquivo-fora-do-repositorio> --execute --confirm-project prj_fb7pug2hcbCGI1XIMLz5VuMr4S79 --confirm-database-ref otsxpchqtfypxgzjzrxs
+```
+
+A fase relê a migration, resolve a árvore pelo SHA exato, executa a auditoria
+acima de 1.000 movimentos e o smoke no URL imutável do deployment, e verifica
+novamente o deployment `READY`. Depois grava, com criação exclusiva, o JSON e
+o arquivo irmão `.sig`, assinado pela chave SSH confiável versionada. Qualquer
+divergência encerra a promoção.
+
 1. Conferir o plano e aplicar apenas a migration aditiva:
 
    ```powershell
@@ -217,6 +251,31 @@ evidências redigidas e retome apenas a etapa idempotente correspondente.
 
 **Regra mandatória:** Nenhum deploy em produção deve acontecer sem que a versão
 tenha sido previamente deployada e testada em staging.
+
+### Release 2.4.1: promoção da árvore aprovada
+
+Depois do staging aprovado e do merge do PR de release, confirme que a árvore
+de `main` é exatamente a árvore registrada em staging. Com backup recente e
+validado, execute:
+
+```powershell
+$mainSha = (git rev-parse HEAD).Trim()
+$mainTree = (git rev-parse 'HEAD^{tree}').Trim()
+if ($mainTree -ne '<tree-aprovada-em-staging>') { throw 'Árvore divergente.' }
+if (git status --porcelain=v1 --untracked-files=all) { throw 'Checkout sujo.' }
+npm.cmd run ops:rollout-production -- --phase apply-release --source-ref main --commit-sha $mainSha --tree-sha $mainTree --backup-evidence <backup-recente> --staging-evidence <atestacao-staging>
+npm.cmd run ops:rollout-production -- --phase apply-release --source-ref main --commit-sha $mainSha --tree-sha $mainTree --backup-evidence <backup-recente> --staging-evidence <atestacao-staging> --execute --confirm-backup-verified PRODUCTION_BACKUP_VERIFIED --confirm-database-ref wjuzwjbvctbyfvgmprmd --confirm-staging-gates STAGING_RELEASE_GATE_PASSED --confirm-migration 20261213120000_create_stock_balances.sql
+```
+
+A atestação e seu arquivo `.sig` devem estar juntos, ter menos de 24 horas e
+corresponder ao projeto de staging, à migration e ao `main^{tree}` exatos. O
+SHA de commit pode mudar no squash, mas a árvore não. Produção verifica a
+assinatura contra `config/release-allowed-signers`, rederiva a árvore do commit
+atestado e registra o hash SHA-256 da evidência no resultado.
+
+Não execute `apply-foundation` nem `apply-cutover` para a `2.4.1`. Depois da
+migration allowlisted, faça o deployment do mesmo SHA, verificação, smoke
+somente leitura e auditoria agregada de saldos antes do monitoramento.
 
 Produção Roberto está ativa e contém contas, produtos, vendas, pagamentos,
 movimentações de estoque e caixas históricos. Nunca exija banco vazio, cancele

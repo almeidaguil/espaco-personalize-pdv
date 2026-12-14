@@ -15,6 +15,10 @@ import type {
 
 type StockMovementsOverviewProps = {
   balances: StockProductBalanceSummary[];
+  movementPage: number;
+  movementPageSize: number;
+  movementTotalCount: number;
+  movementType?: StockMovementSummaryItem["type"];
   movements: StockMovementSummaryItem[];
 };
 
@@ -24,7 +28,6 @@ const dateFormatter = new Intl.DateTimeFormat("pt-BR", {
 });
 
 const balancesPageSize = 8;
-const movementsPageSize = 8;
 
 const movementTypeLabels: Record<StockMovementSummaryItem["type"], string> = {
   initial_adjustment: "Ajuste inicial",
@@ -35,33 +38,23 @@ const movementTypeLabels: Record<StockMovementSummaryItem["type"], string> = {
 
 export function StockMovementsOverview({
   balances,
+  movementPage,
+  movementPageSize,
+  movementTotalCount,
+  movementType,
   movements,
 }: StockMovementsOverviewProps) {
   const [balancesPage, setBalancesPage] = useState(1);
-  const [movementsPage, setMovementsPage] = useState(1);
   const [balanceSearchTerm, setBalanceSearchTerm] = useState("");
-  const [movementTypeFilter, setMovementTypeFilter] = useState<
-    StockMovementSummaryItem["type"] | "all"
-  >("all");
 
   const filteredBalances = useMemo(
     () => filterBalances(balances, balanceSearchTerm),
     [balanceSearchTerm, balances],
   );
 
-  const filteredMovements = useMemo(
-    () => filterMovements(movements, movementTypeFilter),
-    [movementTypeFilter, movements],
-  );
-
   const visibleBalances = filteredBalances.slice(
     (balancesPage - 1) * balancesPageSize,
     balancesPage * balancesPageSize,
-  );
-
-  const visibleMovements = filteredMovements.slice(
-    (movementsPage - 1) * movementsPageSize,
-    movementsPage * movementsPageSize,
   );
 
   return (
@@ -157,54 +150,59 @@ export function StockMovementsOverview({
             </h2>
           </div>
 
-          <StatusBadge>{filteredMovements.length}</StatusBadge>
+          <StatusBadge>{movementTotalCount}</StatusBadge>
         </div>
 
-        {movements.length === 0 ? (
+        {movementTotalCount === 0 && !movementType ? (
           <p className="mt-4 text-sm leading-6 text-[var(--brand-muted)]">
             Nenhuma movimentação registrada ainda.
           </p>
         ) : (
           <>
-            <div className="mt-5 grid gap-2">
-              <label
-                className="text-sm font-semibold text-[var(--brand-foreground)]"
-                htmlFor="stock-movement-type"
+            <form
+              action="/stock"
+              className="mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
+              method="get"
+            >
+              <input name="movementPage" type="hidden" value="1" />
+              <div className="grid gap-2">
+                <label
+                  className="text-sm font-semibold text-[var(--brand-foreground)]"
+                  htmlFor="stock-movement-type"
+                >
+                  Tipo de movimentação
+                </label>
+
+                <select
+                  className="h-12 w-full min-w-0 rounded-xl border border-[var(--border)] bg-white px-3 text-base text-[var(--brand-foreground)] outline-none transition focus:border-[var(--brand-accent)] focus:ring-2 focus:ring-[var(--brand-accent)]/15"
+                  defaultValue={movementType ?? ""}
+                  id="stock-movement-type"
+                  name="movementType"
+                >
+                  <option value="">Todos os tipos</option>
+
+                  {Object.entries(movementTypeLabels).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                className="min-h-12 rounded-xl bg-[var(--brand-primary)] px-5 text-sm font-bold text-white transition hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand-primary)]"
+                type="submit"
               >
-                Tipo de movimentação
-              </label>
+                Filtrar
+              </button>
+            </form>
 
-              <select
-                className="h-12 w-full min-w-0 rounded-xl border border-[var(--border)] bg-white px-3 text-base text-[var(--brand-foreground)] outline-none transition focus:border-[var(--brand-accent)] focus:ring-2 focus:ring-[var(--brand-accent)]/15"
-                id="stock-movement-type"
-                onChange={(event) => {
-                  setMovementTypeFilter(
-                    event.target.value as
-                      | StockMovementSummaryItem["type"]
-                      | "all",
-                  );
-
-                  setMovementsPage(1);
-                }}
-                value={movementTypeFilter}
-              >
-                <option value="all">Todos os tipos</option>
-
-                {Object.entries(movementTypeLabels).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {visibleMovements.length === 0 ? (
+            {movements.length === 0 ? (
               <p className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3 text-sm text-[var(--brand-muted)]">
-                Nenhuma movimentação encontrada para este filtro.
+                Nenhuma movimentação encontrada nesta página.
               </p>
             ) : (
               <div className="mt-4 grid gap-2">
-                {visibleMovements.map((movement) => (
+                {movements.map((movement) => (
                   <article
                     className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3"
                     key={movement.id}
@@ -241,12 +239,11 @@ export function StockMovementsOverview({
           </>
         )}
 
-        <PaginationControls
-          currentPage={movementsPage}
-          itemLabel="movimentações"
-          onPageChange={setMovementsPage}
-          pageSize={movementsPageSize}
-          totalItems={filteredMovements.length}
+        <MovementPagination
+          currentPage={movementPage}
+          pageSize={movementPageSize}
+          totalItems={movementTotalCount}
+          type={movementType}
         />
       </Panel>
     </section>
@@ -276,13 +273,66 @@ function filterBalances(
   );
 }
 
-function filterMovements(
-  movements: StockMovementSummaryItem[],
-  typeFilter: StockMovementSummaryItem["type"] | "all",
-): StockMovementSummaryItem[] {
-  if (typeFilter === "all") {
-    return movements;
-  }
+function MovementPagination({
+  currentPage,
+  pageSize,
+  totalItems,
+  type,
+}: {
+  currentPage: number;
+  pageSize: number;
+  totalItems: number;
+  type?: StockMovementSummaryItem["type"];
+}) {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  if (totalPages <= 1) return null;
 
-  return movements.filter((movement) => movement.type === typeFilter);
+  const firstItem = (currentPage - 1) * pageSize + 1;
+  const lastItem = Math.min(currentPage * pageSize, totalItems);
+  const linkClass =
+    "inline-flex min-h-10 items-center rounded-md border border-[var(--border)] bg-white px-3 text-sm font-semibold text-[var(--brand-accent-foreground)] transition hover:border-[var(--brand-accent)]";
+
+  return (
+    <nav
+      aria-label="Paginacao de movimentacoes"
+      className="mt-4 flex flex-col gap-3 border-t border-[var(--border)] pt-4 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <p className="text-sm text-[var(--brand-foreground)]">
+        Mostrando {firstItem}-{lastItem} de {totalItems} movimentações
+      </p>
+      <div className="flex items-center gap-2">
+        {currentPage > 1 ? (
+          <Link
+            className={linkClass}
+            href={movementPageHref(currentPage - 1, type)}
+          >
+            Anterior
+          </Link>
+        ) : (
+          <span />
+        )}
+        <span className="inline-flex min-h-10 items-center rounded-md bg-[var(--brand-accent)]/10 px-3 text-sm font-semibold text-[var(--brand-foreground)]">
+          {currentPage}/{totalPages}
+        </span>
+        {currentPage < totalPages ? (
+          <Link
+            className={linkClass}
+            href={movementPageHref(currentPage + 1, type)}
+          >
+            Proxima
+          </Link>
+        ) : null}
+      </div>
+    </nav>
+  );
+}
+
+function movementPageHref(
+  page: number,
+  type?: StockMovementSummaryItem["type"],
+): string {
+  const parameters = new URLSearchParams();
+  if (type) parameters.set("movementType", type);
+  parameters.set("movementPage", String(page));
+  return `/stock?${parameters.toString()}`;
 }

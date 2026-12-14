@@ -21,15 +21,26 @@ vi.mock("@/modules/cash/infra/supabase-cash-session-repository", () => ({
 vi.mock("@/modules/products/infra/supabase-product-repository", () => ({
   SupabaseProductRepository: vi.fn(),
 }));
+const listBalancesMock = vi.hoisted(() => vi.fn());
 vi.mock("@/modules/stock/infra/supabase-stock-movement-repository", () => ({
   SupabaseStockMovementRepository: class {
-    async listAll() {
-      return [];
-    }
+    listBalances = listBalancesMock;
   },
 }));
 vi.mock("@/modules/sales/presentation/pdv-cart", () => ({
-  PdvCart: () => <section aria-label="Carrinho do PDV" />,
+  PdvCart: ({
+    products,
+  }: {
+    products: Array<{ id: string; quantityOnHand: number }>;
+  }) => (
+    <section aria-label="Carrinho do PDV">
+      {products.map((product) => (
+        <span key={product.id}>
+          {product.id}: {product.quantityOnHand}
+        </span>
+      ))}
+    </section>
+  ),
 }));
 
 const listOpenCashSessionsUseCaseMock = vi.hoisted(() => vi.fn());
@@ -45,6 +56,7 @@ vi.mock("@/modules/products/application/list-products-use-case", () => ({
 describe("PdvPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    listBalancesMock.mockResolvedValue({ balances: [], success: true });
   });
 
   it("renders the cart only when the current operator has an open cash session", async () => {
@@ -71,6 +83,10 @@ describe("PdvPage", () => {
       ],
       success: true,
     });
+    listBalancesMock.mockResolvedValueOnce({
+      balances: [{ productId: "product-1", quantityOnHand: 12 }],
+      success: true,
+    });
 
     render(await PdvPage());
 
@@ -78,6 +94,7 @@ describe("PdvPage", () => {
       screen.getByRole("heading", { level: 1, name: "PDV" }),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Carrinho do PDV")).toBeInTheDocument();
+    expect(screen.getByText("product-1: 12")).toBeInTheDocument();
     expect(screen.getByText("Sessao #cash-ses")).toBeInTheDocument();
   });
 
@@ -101,5 +118,38 @@ describe("PdvPage", () => {
     );
     expect(screen.queryByLabelText("Carrinho do PDV")).not.toBeInTheDocument();
     expect(listProductsUseCaseMock).not.toHaveBeenCalled();
+    expect(listBalancesMock).not.toHaveBeenCalled();
+  });
+
+  it("blocks the cart when authoritative balances cannot be loaded", async () => {
+    listOpenCashSessionsUseCaseMock.mockResolvedValueOnce({
+      sessions: [
+        {
+          id: "cash-session-12345678",
+          openedAt: new Date("2026-07-10T12:00:00.000Z"),
+          openingAmountInReais: 150.5,
+          operatorId: "operator-1",
+          status: "open",
+        },
+      ],
+      success: true,
+    });
+    listProductsUseCaseMock.mockResolvedValueOnce({
+      products: [],
+      success: true,
+    });
+    listBalancesMock.mockResolvedValueOnce({
+      error: "unknown",
+      success: false,
+    });
+
+    render(await PdvPage());
+
+    expect(
+      screen.getByRole("heading", {
+        name: "Nao foi possivel carregar os saldos de estoque",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Carrinho do PDV")).not.toBeInTheDocument();
   });
 });

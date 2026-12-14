@@ -168,6 +168,26 @@ describe("createSupabaseManagementClient", () => {
     });
   });
 
+  test("runs transactional database queries only through the explicit mutable endpoint", async () => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse([], 201));
+    const client = createSupabaseManagementClient({
+      accessToken,
+      baseUrl,
+      fetch,
+    });
+
+    await client.runQuery(projectRef, {
+      query: "begin; select 1; rollback;",
+    });
+
+    const [url, init] = fetch.mock.calls[0];
+    expect(url).toBe(`${baseUrl}/projects/${projectRef}/database/query`);
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({
+      query: "begin; select 1; rollback;",
+    });
+  });
+
   test("redacts tokens and database passwords from API errors", async () => {
     const dbPass = "database-password-sentinel";
     const fetch = vi

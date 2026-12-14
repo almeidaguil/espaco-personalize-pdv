@@ -24,7 +24,6 @@ import {
   PdvCart,
   type PdvCartProduct,
 } from "@/modules/sales/presentation/pdv-cart";
-import { calculateStockBalance } from "@/modules/stock/domain/stock-balance";
 import {
   SupabaseStockMovementRepository,
   type SupabaseStockMovementClient,
@@ -73,29 +72,22 @@ export default async function PdvPage() {
   });
   const canRenderPdv =
     cashSessionsResult.success && cashSessionsResult.sessions.length > 0;
-  const [productsResult, stockMovements] = canRenderPdv
+  const [productsResult, stockBalancesResult] = canRenderPdv
     ? await Promise.all([
         listProductsUseCase({
           productRepository,
         }),
-        stockMovementRepository.listAll(),
+        stockMovementRepository.listBalances(),
       ])
-    : [null, []];
+    : [null, null];
   const products = productsResult?.success ? productsResult.products : [];
-  const stockMovementsByProductId = new Map<string, typeof stockMovements>();
-
-  for (const movement of stockMovements) {
-    const productMovements =
-      stockMovementsByProductId.get(movement.productId) ?? [];
-    productMovements.push(movement);
-    stockMovementsByProductId.set(movement.productId, productMovements);
-  }
-
   const stockQuantitiesByProductId = new Map(
-    products.map((product) => [
-      product.id,
-      calculateStockBalance(stockMovementsByProductId.get(product.id) ?? []),
-    ]),
+    stockBalancesResult?.success
+      ? stockBalancesResult.balances.map((balance) => [
+          balance.productId,
+          balance.quantityOnHand,
+        ])
+      : [],
   );
 
   return (
@@ -134,6 +126,13 @@ export default async function PdvPage() {
                 "Verifique sua conexao e tente carregar os produtos novamente."
               }
               title="Nao foi possivel carregar os produtos"
+            />
+          ) : !stockBalancesResult?.success ? (
+            <LoadErrorState
+              actions={[{ href: "/pdv", label: "Tentar novamente" }]}
+              eyebrow="Erro"
+              message="Verifique sua conexao e tente carregar os saldos novamente."
+              title="Nao foi possivel carregar os saldos de estoque"
             />
           ) : (
             <PdvCart
