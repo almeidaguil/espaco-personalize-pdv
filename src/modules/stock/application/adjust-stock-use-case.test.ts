@@ -1,29 +1,41 @@
 import { describe, expect, it } from "vitest";
 
 import type { StockMovement } from "../domain/stock-movement";
-import type { StockMovementRepository } from "./stock-movement-repository";
+import type {
+  FindStockBalanceResult,
+  SaveStockMovementResult,
+  StockAdjustmentRepository,
+  StockBalanceRepository,
+} from "./stock-movement-repository";
 import { adjustStockUseCase } from "./adjust-stock-use-case";
 
-class FakeStockMovementRepository implements StockMovementRepository {
+class FakeStockMovementRepository
+  implements StockBalanceRepository, StockAdjustmentRepository
+{
   public savedMovement?: StockMovement;
 
-  constructor(private readonly movements: StockMovement[] = []) {}
+  constructor(
+    private readonly balanceResult: FindStockBalanceResult = {
+      balance: 0,
+      success: true,
+    },
+    private readonly saveResult?: SaveStockMovementResult,
+  ) {}
 
-  async listAll(): Promise<StockMovement[]> {
-    return this.movements;
+  async findBalanceByProductId(): Promise<FindStockBalanceResult> {
+    return this.balanceResult;
   }
 
-  async listByProductId(): Promise<StockMovement[]> {
-    return this.movements;
+  async listBalances() {
+    return { balances: [], success: true as const };
   }
 
-  async save(movement: StockMovement) {
+  async recordAdjustment(
+    movement: StockMovement,
+  ): Promise<SaveStockMovementResult> {
     this.savedMovement = movement;
 
-    return {
-      movement,
-      success: true as const,
-    };
+    return this.saveResult ?? { movement, success: true };
   }
 }
 
@@ -60,9 +72,10 @@ describe("adjustStockUseCase", () => {
   ])(
     "applies manual adjustment %s with balance %s",
     async (quantity, balance) => {
-      const repository = new FakeStockMovementRepository([
-        createMovement({ quantityChange: 10 }),
-      ]);
+      const repository = new FakeStockMovementRepository({
+        balance: 10,
+        success: true,
+      });
 
       const result = await adjustStockUseCase(
         {
@@ -98,9 +111,10 @@ describe("adjustStockUseCase", () => {
   );
 
   it("prevents manual adjustments from making stock negative", async () => {
-    const repository = new FakeStockMovementRepository([
-      createMovement({ quantityChange: 2 }),
-    ]);
+    const repository = new FakeStockMovementRepository({
+      balance: 2,
+      success: true,
+    });
 
     await expect(
       adjustStockUseCase(
@@ -136,23 +150,57 @@ describe("adjustStockUseCase", () => {
       success: false,
     });
   });
+
+  it("blocks an adjustment when the current balance cannot be confirmed", async () => {
+    const repository = new FakeStockMovementRepository({
+      error: "unknown",
+      success: false,
+    });
+
+    await expect(
+      adjustStockUseCase(
+        {
+          productId: "product-1",
+          quantity: 2,
+          type: "manual_adjustment",
+        },
+        createDependencies(repository),
+      ),
+    ).resolves.toEqual({
+      formError: "Nao foi possivel confirmar o saldo do produto.",
+      success: false,
+    });
+    expect(repository.savedMovement).toBeUndefined();
+  });
+
+  it("maps an atomic adjustment rejection without reporting success", async () => {
+    const repository = new FakeStockMovementRepository(
+      { balance: 5, success: true },
+      { error: "unknown", success: false },
+    );
+
+    await expect(
+      adjustStockUseCase(
+        {
+          productId: "product-1",
+          quantity: -2,
+          type: "manual_adjustment",
+        },
+        createDependencies(repository),
+      ),
+    ).resolves.toEqual({
+      formError: "Nao foi possivel registrar a movimentacao de estoque.",
+      success: false,
+    });
+  });
 });
 
-function createDependencies(repository: StockMovementRepository) {
+function createDependencies(
+  repository: StockBalanceRepository & StockAdjustmentRepository,
+) {
   return {
     generateStockMovementId: () => "movement-1",
     getCurrentDate: () => new Date("2026-06-10T12:00:00.000Z"),
     stockMovementRepository: repository,
-  };
-}
-
-function createMovement(overrides: Partial<StockMovement> = {}): StockMovement {
-  return {
-    createdAt: new Date("2026-06-10T11:00:00.000Z"),
-    id: "existing-movement-1",
-    productId: "product-1",
-    quantityChange: 10,
-    type: "initial_adjustment",
-    ...overrides,
   };
 }

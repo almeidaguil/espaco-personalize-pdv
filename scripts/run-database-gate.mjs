@@ -252,6 +252,9 @@ function runDatabaseTests(verifyUpgrade) {
     "scripts/test-split-payments-database.mjs",
   ]);
   runRequiredCommand(process.execPath, [
+    "scripts/test-stock-adjustment-concurrency.mjs",
+  ]);
+  runRequiredCommand(process.execPath, [
     "scripts/test-sales-report-database.mjs",
   ]);
 }

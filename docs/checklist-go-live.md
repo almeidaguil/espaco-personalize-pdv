@@ -11,9 +11,9 @@ evolução segue rigorosamente os checkpoints abaixo antes de ser promovida.
 
 ## Regra De Release
 
-O último release publicado é `v2.3.0`. O suporte completo a descrições de
-produtos atualiza a versão para `2.4.0`. Toda alteração de código deve respeitar
-o versionamento semântico (SemVer):
+O último release publicado é `v2.4.0`. A correção do saldo truncado no PDV e no
+estoque prepara a versão `2.4.1`. Toda alteração de código deve respeitar o
+versionamento semântico (SemVer):
 
 - **Patch (2.4.x)**: correções de bugs, ajustes de documentação ou refatorações
   sem alteração de contratos;
@@ -25,6 +25,13 @@ o versionamento semântico (SemVer):
 A tag Git e a release no GitHub só podem ser criadas após o merge em `main`,
 deploy bem-sucedido na Vercel de produção, verificação de conformidade e smoke
 test aprovado.
+
+Na `2.4.1`, a snapshot é a árvore rastreada exata do `develop` aprovado em
+staging. A branch de promoção e o commit final de `main` devem ter o mesmo
+`HEAD^{tree}`; SHA ou árvore divergente bloqueiam migration, deploy, tag e
+release. Os gates obrigatórios incluem testes unitários, lint, type-check,
+build, pgTAP, concorrência de ajuste, E2E com 1.001 movimentos, auditoria de
+saldo e smoke remoto adequado ao ambiente.
 
 **Regra mandatória de promoção:** Nenhum deploy em produção deve acontecer sem
 que a versão correspondente tenha sido previamente deployada e testada em staging.
@@ -128,6 +135,18 @@ project ref, o backup e a sequência de promoção conforme
   backup recente e verificado, migration foundation, deployment do SHA exato de
   `main`, migration cutover, verificação completa e smoke somente leitura.
 - Confirmar banco alinhado às migrations da versão aprovada.
+- Para a `2.4.1`, usar `apply-release` com checkout limpo, SHA/ref exatos,
+  `HEAD^{tree}` aprovado e allowlist exclusiva de
+  `20261213120000_create_stock_balances.sql`.
+- Registrar a árvore aprovada em staging e bloquear produção se
+  `main^{tree}` divergir, mesmo quando os SHAs forem diferentes por squash.
+- Gerar `attest-release` fora do repositório depois da migration, deployment e
+  verify; a fase executa auditoria e smoke no deployment imutável e cria JSON +
+  `.sig`. Exigir ambos em produção e conferir assinatura, projeto, migration,
+  árvore e validade de 24 horas.
+- Executar auditoria de saldos e fixture transacional com mais de 1.000
+  movimentos em staging; em produção, executar somente consultas agregadas e
+  smoke sem mutações.
 - Manter RLS nas tabelas operacionais e validar isolamento por operador.
 - Manter migrations históricas imutáveis.
 - Não executar reset remoto como parte do teste local.

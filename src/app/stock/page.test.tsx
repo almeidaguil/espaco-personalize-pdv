@@ -61,12 +61,21 @@ vi.mock("@/modules/stock/presentation/stock-adjustment-form", () => ({
 vi.mock("@/modules/stock/presentation/stock-movements-overview", () => ({
   StockMovementsOverview: ({
     balances,
+    movementPage,
+    movementTotalCount,
+    movementType,
     movements,
   }: {
     balances: { productId: string; productLabel: string }[];
+    movementPage: number;
+    movementTotalCount: number;
+    movementType?: string;
     movements: { id: string; productLabel: string }[];
   }) => (
     <section aria-label="Resumo de estoque">
+      <span>
+        Pagina {movementPage}; total {movementTotalCount}; tipo {movementType}
+      </span>
       {balances.map((balance) => (
         <span key={balance.productId}>{balance.productLabel}</span>
       ))}
@@ -202,5 +211,41 @@ describe("StockPage", () => {
         name: "Cadastrar produto",
       }),
     ).toHaveAttribute("href", "/products/new");
+  });
+
+  it("passes server-side movement page and type filters to the summary", async () => {
+    listProductsUseCaseMock.mockResolvedValueOnce({
+      products: [],
+      success: true,
+    });
+    listStockMovementsSummaryUseCaseMock.mockResolvedValueOnce({
+      balances: [],
+      movementPage: 3,
+      movementPageSize: 8,
+      movementTotalCount: 21,
+      movementType: "sale",
+      movements: [],
+      success: true,
+    });
+
+    render(
+      await StockPage({
+        searchParams: Promise.resolve({
+          movementPage: "3",
+          movementType: "sale",
+        }),
+      }),
+    );
+
+    expect(listStockMovementsSummaryUseCaseMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        movementPage: 3,
+        movementPageSize: 8,
+        movementType: "sale",
+      }),
+    );
+    expect(
+      screen.getByText("Pagina 3; total 21; tipo sale"),
+    ).toBeInTheDocument();
   });
 });

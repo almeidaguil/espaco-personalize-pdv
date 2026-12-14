@@ -29,9 +29,12 @@ function setup(quantity?: string, role: "admin" | "operator" = "admin") {
       list: vi.fn(),
     },
     stockMovementRepository: {
-      listAll: vi.fn(),
-      listByProductId: vi.fn(async () => []),
-      save: vi.fn(
+      findBalanceByProductId: vi.fn(async () => ({
+        balance: 0,
+        success: true as const,
+      })),
+      listBalances: vi.fn(),
+      recordAdjustment: vi.fn(
         async (movement: StockMovement): Promise<SaveStockMovementResult> => ({
           success: true as const,
           movement,
@@ -51,7 +54,7 @@ describe("createProductActionService", () => {
     const result = await createProductActionService(form, dependencies);
     expect(result.successMessage).toBe("Produto cadastrado com sucesso.");
     expect(
-      dependencies.stockMovementRepository.save,
+      dependencies.stockMovementRepository.recordAdjustment,
     ).toHaveBeenCalledExactlyOnceWith({
       id: "movement-1",
       productId: "product-1",
@@ -70,7 +73,9 @@ describe("createProductActionService", () => {
         (await createProductActionService(form, dependencies)).successMessage,
       ).toBeDefined();
       expect(dependencies.productRepository.save).toHaveBeenCalledOnce();
-      expect(dependencies.stockMovementRepository.save).not.toHaveBeenCalled();
+      expect(
+        dependencies.stockMovementRepository.recordAdjustment,
+      ).not.toHaveBeenCalled();
     },
   );
 
@@ -82,7 +87,9 @@ describe("createProductActionService", () => {
       expect(result.fieldErrors?.initialStockQuantity).toBeDefined();
       expect(result.values?.initialStockQuantity).toBe(quantity);
       expect(dependencies.productRepository.save).not.toHaveBeenCalled();
-      expect(dependencies.stockMovementRepository.save).not.toHaveBeenCalled();
+      expect(
+        dependencies.stockMovementRepository.recordAdjustment,
+      ).not.toHaveBeenCalled();
     },
   );
 
@@ -100,12 +107,14 @@ describe("createProductActionService", () => {
     expect(
       (await createProductActionService(form, dependencies)).fieldErrors?.name,
     ).toBeDefined();
-    expect(dependencies.stockMovementRepository.save).not.toHaveBeenCalled();
+    expect(
+      dependencies.stockMovementRepository.recordAdjustment,
+    ).not.toHaveBeenCalled();
   });
 
   it("reports partial persistence without inviting product resubmission", async () => {
     const { form, dependencies } = setup("12");
-    dependencies.stockMovementRepository.save.mockRejectedValueOnce(
+    dependencies.stockMovementRepository.recordAdjustment.mockRejectedValueOnce(
       new Error("connection lost"),
     );
     const result = await createProductActionService(form, dependencies);
@@ -125,15 +134,19 @@ describe("createProductActionService", () => {
     const result = await createProductActionService(form, dependencies);
     expect(result.formError).toContain("SKU");
     expect(result.values?.initialStockQuantity).toBe("12");
-    expect(dependencies.stockMovementRepository.save).not.toHaveBeenCalled();
+    expect(
+      dependencies.stockMovementRepository.recordAdjustment,
+    ).not.toHaveBeenCalled();
   });
 
   it("reports a rejected stock write as partial persistence", async () => {
     const { form, dependencies } = setup("12");
-    dependencies.stockMovementRepository.save.mockResolvedValueOnce({
-      success: false,
-      error: "unknown",
-    });
+    dependencies.stockMovementRepository.recordAdjustment.mockResolvedValueOnce(
+      {
+        success: false,
+        error: "unknown",
+      },
+    );
     const result = await createProductActionService(form, dependencies);
     expect(result.successMessage).toBeUndefined();
     expect(result.formError).toContain("Não cadastre novamente");
@@ -151,7 +164,9 @@ it.each(["Algodão", "", "   "])(
     expect(dependencies.productRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({ description: description.trim() || null }),
     );
-    expect(dependencies.stockMovementRepository.save).toHaveBeenCalledOnce();
+    expect(
+      dependencies.stockMovementRepository.recordAdjustment,
+    ).toHaveBeenCalledOnce();
   },
 );
 it("preserves description after a validation error", async () => {
