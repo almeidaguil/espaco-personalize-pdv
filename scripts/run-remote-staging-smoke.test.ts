@@ -5,6 +5,9 @@ import { runManagedRemoteStagingSmoke } from "./run-remote-staging-smoke.mjs";
 
 const bypassSecret = "0123456789abcdef0123456789abcdef";
 const stagingTarget = manifestFixture.vercel.targets.staging;
+const commitSha = "a".repeat(40);
+const deploymentId = "dpl_StagingSmoke123";
+const deploymentUrl = "https://immutable-staging.vercel.app";
 
 describe("runManagedRemoteStagingSmoke", () => {
   test("creates one temporary bypass, runs the smoke and removes it", async () => {
@@ -64,6 +67,41 @@ describe("runManagedRemoteStagingSmoke", () => {
 
     expect(protectionClient.revokeAutomationBypass).toHaveBeenCalledWith(
       expect.objectContaining({ secret: bypassSecret }),
+    );
+  });
+
+  test("binds the smoke to the immutable verified deployment", async () => {
+    const protectionClient = createProtectionClient();
+    const runCommand = vi.fn().mockReturnValue(ok());
+
+    await expect(
+      runManagedRemoteStagingSmoke({
+        args: [
+          ...executeArguments(),
+          "--deployment-id",
+          deploymentId,
+          "--deployment-url",
+          deploymentUrl,
+          "--source-ref",
+          "develop",
+          "--commit-sha",
+          commitSha,
+        ],
+        environment: validEnvironment(),
+        manifest: manifestFixture,
+        protectionClient,
+        runCommand,
+        secretGenerator: () => bypassSecret,
+      }),
+    ).resolves.toMatchObject({
+      commitSha,
+      deploymentId,
+      deploymentUrl,
+      smokeStatus: "passed",
+      sourceRef: "develop",
+    });
+    expect(runCommand.mock.calls[0][2].environment.E2E_BASE_URL).toBe(
+      deploymentUrl,
     );
   });
 
@@ -213,6 +251,22 @@ function createProtectionClient({
           ? { deploymentType: "all_except_custom_domains" }
           : null,
       });
+    }),
+    getDeployment: vi.fn().mockResolvedValue({
+      gitSource: {
+        ref: commitSha,
+        repoId: manifestFixture.vercel.repositoryId,
+        sha: commitSha,
+      },
+      id: deploymentId,
+      meta: {
+        roberto_commit_sha: commitSha,
+        roberto_environment: "staging",
+        roberto_source_ref: "develop",
+      },
+      name: stagingTarget.projectName,
+      readyState: "READY",
+      url: deploymentUrl,
     }),
     revokeAutomationBypass: revokeRejects
       ? vi.fn().mockRejectedValue(new Error("ambiguous API response"))

@@ -4,54 +4,69 @@ import type { StockBalanceScaleFixture } from "./store";
 
 export async function cleanupRemoteStagingFixture({
   adminClient,
+  cashOpeningAmountInCents,
   cashSessionId,
+  cashSessionRecovery,
   fixture,
-  operatorId,
   serviceClient,
 }: {
   adminClient: SupabaseClient;
+  cashOpeningAmountInCents: number;
   cashSessionId?: string;
+  cashSessionRecovery?: {
+    openedAfterUtc: string;
+    operatorId: string;
+  };
   fixture: StockBalanceScaleFixture;
-  operatorId?: string;
   serviceClient: SupabaseClient;
 }) {
-  const cleanupErrors: unknown[] = [];
+  const operationErrors: unknown[] = [];
   const cashSessionIds = new Set<string>();
   if (cashSessionId) cashSessionIds.add(cashSessionId);
 
-  if (operatorId) {
+  if (!cashSessionId && cashSessionRecovery) {
     await captureCleanupError(
-      cleanupErrors,
+      operationErrors,
       "discover cash sessions",
       async () => {
         const { data, error } = await serviceClient
           .from("cash_sessions")
           .select("id")
-          .eq("operator_id", operatorId)
-          .eq("status", "open");
+          .eq("operator_id", cashSessionRecovery.operatorId)
+          .eq("status", "open")
+          .eq("opening_amount_in_cents", cashOpeningAmountInCents)
+          .gte("opened_at", cashSessionRecovery.openedAfterUtc)
+          .limit(2);
         if (error) throw error;
-        for (const session of data ?? []) cashSessionIds.add(session.id);
+        if ((data?.length ?? 0) > 1) {
+          throw new Error("Ambiguous cash session recovery.");
+        }
+        if (data?.[0]) cashSessionIds.add(data[0].id);
       },
     );
   }
 
   for (const id of cashSessionIds) {
     await captureCleanupError(
-      cleanupErrors,
+      operationErrors,
       `close cash session ${id}`,
       async () => {
         const { error } = await adminClient.rpc("close_cash_session_v2", {
           p_admin_password: null,
           p_cash_session_id: id,
           p_reconciliations: ["cash", "credit_card", "debit_card", "pix"].map(
-            (method) => ({ counted_amount_in_cents: 0, method }),
+            (method) => ({
+              counted_amount_in_cents:
+                method === "cash" ? cashOpeningAmountInCents : 0,
+              method,
+            }),
           ),
         });
         if (error) throw error;
       },
     );
     await captureCleanupError(
-      cleanupErrors,
+      operationErrors,
       `delete cash reconciliation ${id}`,
       async () => {
         const { error } = await serviceClient
@@ -62,7 +77,7 @@ export async function cleanupRemoteStagingFixture({
       },
     );
     await captureCleanupError(
-      cleanupErrors,
+      operationErrors,
       `delete cash session ${id}`,
       async () => {
         const { error } = await serviceClient
@@ -76,7 +91,7 @@ export async function cleanupRemoteStagingFixture({
 
   for (let start = 0; start < fixture.movementIds.length; start += 250) {
     await captureCleanupError(
-      cleanupErrors,
+      operationErrors,
       `delete stock movements at offset ${start}`,
       async () => {
         const { error } = await serviceClient
@@ -88,7 +103,7 @@ export async function cleanupRemoteStagingFixture({
     );
   }
 
-  await captureCleanupError(cleanupErrors, "delete product", async () => {
+  await captureCleanupError(operationErrors, "delete product", async () => {
     const { error } = await serviceClient
       .from("products")
       .delete()
@@ -115,29 +130,32 @@ export async function cleanupRemoteStagingFixture({
         .select("id", { count: "exact", head: true })
         .eq("id", id),
     ]),
-    ...(operatorId
+    ...(cashSessionRecovery
       ? [
           serviceClient
             .from("cash_sessions")
             .select("id", { count: "exact", head: true })
-            .eq("operator_id", operatorId)
-            .eq("status", "open"),
+            .eq("operator_id", cashSessionRecovery.operatorId)
+            .eq("status", "open")
+            .eq("opening_amount_in_cents", cashOpeningAmountInCents)
+            .gte("opened_at", cashSessionRecovery.openedAfterUtc),
         ]
       : []),
   ]);
+  const verificationErrors: unknown[] = [];
   for (const check of cleanupChecks) {
     if (check.status === "rejected") {
-      cleanupErrors.push(check.reason);
+      verificationErrors.push(check.reason);
     } else if (check.value.error || check.value.count !== 0) {
-      cleanupErrors.push(
+      verificationErrors.push(
         check.value.error ?? new Error("Fixture rows remain."),
       );
     }
   }
 
-  if (cleanupErrors.length > 0) {
+  if (verificationErrors.length > 0) {
     throw new AggregateError(
-      cleanupErrors,
+      [...operationErrors, ...verificationErrors],
       "Remote staging fixture cleanup failed.",
     );
   }

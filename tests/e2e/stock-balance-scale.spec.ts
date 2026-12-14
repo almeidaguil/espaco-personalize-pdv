@@ -37,6 +37,17 @@ test("PDV and stock show the complete balance after more than 1,000 movements", 
     `${fixture.productName} (${fixture.productSku}) ${fixture.expectedQuantity}`,
   );
 
+  const { count: movementCount, error: movementCountError } = await client
+    .from("stock_movements")
+    .select("id", { count: "exact", head: true });
+  expect(movementCountError).toBeNull();
+  expect(movementCount).not.toBeNull();
+  const lastMovementPage = Math.max(1, Math.ceil(movementCount! / 8));
+  await page.goto("/stock?movementPage=999");
+  await expect(
+    page.getByText(`${lastMovementPage}/${lastMovementPage}`),
+  ).toBeVisible();
+
   await page.goto("/pdv");
   await page
     .getByRole("searchbox", { name: "Buscar produto" })

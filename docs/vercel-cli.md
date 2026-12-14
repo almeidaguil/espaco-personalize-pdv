@@ -173,17 +173,18 @@ exige o mesmo `HEAD`, árvore e ref remoto e monta o bundle diretamente dos
 objetos do commit no Git, sem copiar SQL do diretório de trabalho. Ele aceita somente
 `20261213120000_create_stock_balances.sql` e confirma a versão registrada. Em
 seguida, faça deploy, verify, auditoria de saldos e smoke remoto usando o mesmo
-SHA e a mesma árvore. Depois dos quatro gates, persista a atestação fora do
-repositório:
+SHA e a mesma árvore. Depois da migration, deploy e verify, execute os gates e
+persista a atestação assinada fora do repositório:
 
 ```powershell
-npm.cmd run ops:rollout-staging -- --phase attest-release --source-ref develop --commit-sha $commitSha --tree-sha $treeSha --deployment-id <deployment-id> --evidence-output <arquivo-fora-do-repositorio> --confirm-stock-audit STAGING_STOCK_AUDIT_PASSED --confirm-remote-smoke STAGING_REMOTE_SMOKE_PASSED
+npm.cmd run ops:rollout-staging -- --phase attest-release --source-ref develop --commit-sha $commitSha --tree-sha $treeSha --deployment-id <deployment-id> --evidence-output <arquivo-fora-do-repositorio> --execute --confirm-project prj_fb7pug2hcbCGI1XIMLz5VuMr4S79 --confirm-database-ref otsxpchqtfypxgzjzrxs
 ```
 
-A fase relê a migration registrada e o deployment `READY` no alias estável
-antes de gravar, com criação exclusiva, o projeto, commit, árvore, migration,
-deployment, auditoria acima de 1.000 movimentos e smoke. Qualquer divergência
-encerra a promoção.
+A fase relê a migration, resolve a árvore pelo SHA exato, executa a auditoria
+acima de 1.000 movimentos e o smoke no URL imutável do deployment, e verifica
+novamente o deployment `READY`. Depois grava, com criação exclusiva, o JSON e
+o arquivo irmão `.sig`, assinado pela chave SSH confiável versionada. Qualquer
+divergência encerra a promoção.
 
 1. Conferir o plano e aplicar apenas a migration aditiva:
 
@@ -266,9 +267,11 @@ npm.cmd run ops:rollout-production -- --phase apply-release --source-ref main --
 npm.cmd run ops:rollout-production -- --phase apply-release --source-ref main --commit-sha $mainSha --tree-sha $mainTree --backup-evidence <backup-recente> --staging-evidence <atestacao-staging> --execute --confirm-backup-verified PRODUCTION_BACKUP_VERIFIED --confirm-database-ref wjuzwjbvctbyfvgmprmd --confirm-staging-gates STAGING_RELEASE_GATE_PASSED --confirm-migration 20261213120000_create_stock_balances.sql
 ```
 
-A atestação deve ter menos de 24 horas e corresponder ao projeto de staging, à
-migration e ao `main^{tree}` exatos. O SHA de commit pode mudar no squash, mas a
-árvore não. O rollout registra o hash SHA-256 da atestação no resultado.
+A atestação e seu arquivo `.sig` devem estar juntos, ter menos de 24 horas e
+corresponder ao projeto de staging, à migration e ao `main^{tree}` exatos. O
+SHA de commit pode mudar no squash, mas a árvore não. Produção verifica a
+assinatura contra `config/release-allowed-signers`, rederiva a árvore do commit
+atestado e registra o hash SHA-256 da evidência no resultado.
 
 Não execute `apply-foundation` nem `apply-cutover` para a `2.4.1`. Depois da
 migration allowlisted, faça o deployment do mesmo SHA, verificação, smoke

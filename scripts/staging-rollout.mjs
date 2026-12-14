@@ -2,6 +2,7 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
+  readFile,
   readdir,
   rm,
   writeFile,
@@ -11,15 +12,21 @@ import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { createSupabaseManagementClient } from "./supabase-management-client.mjs";
+import { readSupabaseReleaseTreeFromGit } from "./git-release-tree.mjs";
 import {
   loadRemoteEnvironmentManifest,
   resolveRemoteTarget,
   validateRemoteOperation,
 } from "./remote-environment-policy.mjs";
 import { runCliCommand } from "./run-cli-command.mjs";
+import { runManagedRemoteStagingSmoke } from "./run-remote-staging-smoke.mjs";
+import {
+  signStagingReleaseEvidence,
+  verifyStagingReleaseEvidenceSignature,
+  writeStagingReleaseEvidence,
+} from "./staging-release-evidence.mjs";
 import { createVercelManagementClient } from "./vercel-management-client.mjs";
-import { readSupabaseReleaseTreeFromGit } from "./git-release-tree.mjs";
-import { writeStagingReleaseEvidence } from "./staging-release-evidence.mjs";
+import { verifyStockBalances } from "./verify-stock-balances.mjs";
 
 const foundationMigration =
   "20261018120000_add_split_payments_and_cash_reconciliation.sql";
@@ -46,8 +53,6 @@ const phases = new Set([
   "verify",
 ]);
 const stableSmokeConfirmation = "STAGING_FINANCIAL_SMOKE_PASSED";
-const stockAuditConfirmation = "STAGING_STOCK_AUDIT_PASSED";
-const remoteSmokeConfirmation = "STAGING_REMOTE_SMOKE_PASSED";
 const command = process.platform === "win32" ? "npx.cmd" : "npx";
 
 export async function runStagingRollout({
@@ -58,9 +63,9 @@ export async function runStagingRollout({
   now = () => new Date(),
   readLocalCommit = (runCommand, currentEnvironment) =>
     resolveLocalGitValue(["rev-parse", "HEAD"], runCommand, currentEnvironment),
-  readLocalTree = (runCommand, currentEnvironment) =>
+  readLocalTree = (commitSha, runCommand, currentEnvironment) =>
     resolveLocalGitValue(
-      ["rev-parse", "HEAD^{tree}"],
+      ["rev-parse", `${commitSha}^{tree}`],
       runCommand,
       currentEnvironment,
     ),
@@ -74,11 +79,23 @@ export async function runStagingRollout({
   readReleaseTree = ({ commitSha, environment, runCommand }) =>
     readSupabaseReleaseTreeFromGit({ commitSha, environment, runCommand }),
   repoRoot = process.cwd(),
+  remoteSmokeRunner = runManagedRemoteStagingSmoke,
   resolveSourceCommit = (sourceRef) =>
     resolveRemoteSourceCommit(sourceRef, runCommand, environment),
   runCommand = runCliCommand,
   tempRoot = () => mkdtemp(join(tmpdir(), "pdv-staging-rollout-")),
   vercelClient,
+  evidenceSigner = ({ filePath }) =>
+    signStagingReleaseEvidence({ environment, filePath, runCommand }),
+  evidenceSignatureVerifier = ({ allowedSigners, filePath, serialized }) =>
+    verifyStagingReleaseEvidenceSignature({
+      allowedSigners,
+      environment,
+      filePath,
+      runCommand,
+      serialized,
+    }),
+  stockBalanceVerifier = verifyStockBalances,
   wait = waitForPolling,
 }) {
   const options = parseArguments(args);
@@ -98,8 +115,7 @@ export async function runStagingRollout({
   if (
     !options.execute &&
     options.phase !== "verify" &&
-    options.phase !== "apply-release" &&
-    options.phase !== "attest-release"
+    options.phase !== "apply-release"
   ) {
     const confirmationTarget =
       options.phase === "apply-foundation" || options.phase === "apply-release"
@@ -221,6 +237,33 @@ export async function runStagingRollout({
   }
 
   if (options.phase === "attest-release") {
+    validateRemoteOperation({
+      confirmation: options.databaseConfirmation,
+      environment: "staging",
+      execute: true,
+      manifest,
+      operation: "mutate",
+      provider: "supabase",
+      target: {
+        hostname: supabaseTarget.hostname,
+        name: supabaseTarget.name,
+        organizationId: supabaseTarget.organizationId,
+        projectRef: supabaseTarget.projectRef,
+      },
+    });
+    validateRemoteOperation({
+      confirmation: options.confirmation,
+      environment: "staging",
+      execute: true,
+      manifest,
+      operation: "mutate",
+      provider: "vercel",
+      target: {
+        orgId: vercelTarget.orgId,
+        projectId: vercelTarget.projectId,
+        projectName: vercelTarget.projectName,
+      },
+    });
     const source = await resolveReleaseSource({
       environment,
       options,
@@ -230,16 +273,6 @@ export async function runStagingRollout({
       resolveSourceCommit,
       runCommand,
     });
-    if (options.stockAuditConfirmation !== stockAuditConfirmation) {
-      throw new Error(
-        `Release attestation requires --confirm-stock-audit ${stockAuditConfirmation}.`,
-      );
-    }
-    if (options.remoteSmokeConfirmation !== remoteSmokeConfirmation) {
-      throw new Error(
-        `Release attestation requires --confirm-remote-smoke ${remoteSmokeConfirmation}.`,
-      );
-    }
     if (!options.evidenceOutputPath) {
       throw new Error("Release attestation requires --evidence-output.");
     }
@@ -251,6 +284,47 @@ export async function runStagingRollout({
     if (!versions.includes(releaseMigration.slice(0, 14))) {
       throw new Error("The staging release migration is not recorded.");
     }
+    const releaseTree = await readReleaseTree({
+      commitSha: source.commitSha,
+      environment,
+      runCommand,
+    });
+    const deploymentBeforeGates = await verifyDeployment({
+      client: deploymentClient,
+      deploymentId: options.deploymentId,
+      productionTarget: productionVercelTarget,
+      source,
+      target: vercelTarget,
+    });
+    const stockAudit = await stockBalanceVerifier({
+      confirmation: options.databaseConfirmation,
+      environment: "staging",
+      exerciseOverLimit: true,
+      managementClient: databaseClient,
+      manifest,
+    });
+    const deploymentUrl = deploymentBeforeGates.url?.startsWith("http")
+      ? deploymentBeforeGates.url
+      : `https://${deploymentBeforeGates.url}`;
+    const remoteSmoke = await remoteSmokeRunner({
+      args: [
+        "--execute",
+        "--confirm-project",
+        options.confirmation,
+        "--deployment-id",
+        options.deploymentId,
+        "--deployment-url",
+        deploymentUrl,
+        "--source-ref",
+        source.sourceRef,
+        "--commit-sha",
+        source.commitSha,
+      ],
+      environment,
+      manifest,
+      protectionClient: deploymentClient,
+      runCommand,
+    });
     const deployment = await verifyDeployment({
       client: deploymentClient,
       deploymentId: options.deploymentId,
@@ -258,26 +332,57 @@ export async function runStagingRollout({
       source,
       target: vercelTarget,
     });
+    if (
+      (deploymentBeforeGates.uid ?? deploymentBeforeGates.id) !==
+      (deployment.uid ?? deployment.id)
+    ) {
+      throw new Error(
+        "The staging deployment changed while running release gates.",
+      );
+    }
     const evidence = await writeStagingReleaseEvidence({
       evidence: {
         capturedAtUtc: now().toISOString(),
         commitSha: source.commitSha,
         deploymentId: deployment.uid ?? deployment.id,
         deploymentReady: true,
+        deploymentUrl,
         environment: "staging",
         migration: releaseMigration,
         migrationRecorded: true,
         projectRef: supabaseTarget.projectRef,
         remoteSmoke: {
+          bypassesAfter: remoteSmoke.bypassesAfter,
+          commitSha: remoteSmoke.commitSha,
+          deploymentId: remoteSmoke.deploymentId,
+          deploymentUrl: remoteSmoke.deploymentUrl,
           scenario: "stock-balance-over-1000",
-          status: "passed",
+          sourceRef: remoteSmoke.sourceRef,
+          status: remoteSmoke.smokeStatus,
         },
         schemaVersion: 1,
         sourceRef: source.sourceRef,
-        stockAudit: { exerciseOverLimit: true, status: "passed" },
+        stockAudit: {
+          exerciseOverLimit: true,
+          mismatchCount: stockAudit.mismatchCount,
+          movementCount: stockAudit.movementCount,
+          negativeBalanceCount: stockAudit.negativeBalanceCount,
+          projectedBalanceCount: stockAudit.projectedBalanceCount,
+          status: "passed",
+        },
         treeSha: source.treeSha,
       },
       filePath: options.evidenceOutputPath,
+      signEvidence: evidenceSigner,
+    });
+    const serializedEvidence = await readFile(
+      options.evidenceOutputPath,
+      "utf8",
+    );
+    await evidenceSignatureVerifier({
+      allowedSigners: releaseTree.releaseAllowedSigners,
+      filePath: options.evidenceOutputPath,
+      serialized: serializedEvidence,
     });
     return {
       commitSha: source.commitSha,
@@ -810,7 +915,11 @@ async function resolveReleaseSource({
       "The local HEAD does not match the requested release commit.",
     );
   }
-  const localTree = await readLocalTree(runCommand, environment);
+  const localTree = await readLocalTree(
+    options.commitSha,
+    runCommand,
+    environment,
+  );
   if (localTree !== options.treeSha) {
     throw new Error("The local checkout does not match the approved tree.");
   }
@@ -1124,8 +1233,6 @@ function parseArguments(args) {
     execute: args.includes("--execute"),
     phase,
     sourceRef: readOption(args, "--source-ref"),
-    stockAuditConfirmation: readOption(args, "--confirm-stock-audit"),
-    remoteSmokeConfirmation: readOption(args, "--confirm-remote-smoke"),
     treeSha: readOption(args, "--tree-sha"),
   };
 }
@@ -1153,7 +1260,7 @@ export async function runStagingRolloutCli(
 ) {
   if (argv.includes("--help")) {
     console.log(
-      "Uso: npm run ops:rollout-staging -- --phase <apply-foundation|apply-release|attest-release|deploy|verify|apply-cutover> [--source-ref develop --commit-sha <sha> --tree-sha <tree> --deployment-id <id>] [--execute --confirm-project <ref-ou-project-id> --confirm-migration <migration>] [--evidence-output <arquivo> --confirm-stock-audit STAGING_STOCK_AUDIT_PASSED --confirm-remote-smoke STAGING_REMOTE_SMOKE_PASSED] [--confirm-database-ref <supabase-ref> --confirm-smoke-passed STAGING_FINANCIAL_SMOKE_PASSED --confirm-cutover <migration>]",
+      "Uso: npm run ops:rollout-staging -- --phase <apply-foundation|apply-release|attest-release|deploy|verify|apply-cutover> [--source-ref develop --commit-sha <sha> --tree-sha <tree> --deployment-id <id>] [--execute --confirm-project <ref-ou-project-id> --confirm-migration <migration>] [--evidence-output <arquivo> --confirm-database-ref <supabase-ref>] [--confirm-smoke-passed STAGING_FINANCIAL_SMOKE_PASSED --confirm-cutover <migration>]",
     );
     return;
   }

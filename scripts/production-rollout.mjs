@@ -25,7 +25,10 @@ import {
 } from "./remote-environment-policy.mjs";
 import { runCliCommand } from "./run-cli-command.mjs";
 import { createSupabaseManagementClient } from "./supabase-management-client.mjs";
-import { readAndValidateStagingReleaseEvidence } from "./staging-release-evidence.mjs";
+import {
+  readAndValidateStagingReleaseEvidence,
+  verifyStagingReleaseEvidenceSignature,
+} from "./staging-release-evidence.mjs";
 import { createVercelManagementClient } from "./vercel-management-client.mjs";
 import { hasActiveVercelProtectionBypass } from "./vercel-protection-bypass.mjs";
 
@@ -76,8 +79,10 @@ export async function runProductionMigrationRollout({
   now = () => new Date(),
   readLocalCommit = (runCommand, currentEnvironment) =>
     resolveLocalCommit(runCommand, currentEnvironment),
-  readLocalTree = (runCommand, currentEnvironment) =>
-    resolveLocalTree(runCommand, currentEnvironment),
+  readLocalTree = (commitSha, runCommand, currentEnvironment) =>
+    resolveCommitTree(commitSha, runCommand, currentEnvironment),
+  readCommitTree = (commitSha, runCommand, currentEnvironment) =>
+    resolveCommitTree(commitSha, runCommand, currentEnvironment),
   readSourceCommit = (sourceRef, runCommand, currentEnvironment) =>
     resolveRemoteSourceCommit(sourceRef, runCommand, currentEnvironment),
   readWorkingTreeStatus = (runCommand, currentEnvironment) =>
@@ -136,9 +141,18 @@ export async function runProductionMigrationRollout({
     runCommand,
     environment,
   });
+  const releaseTree =
+    options.phase === "apply-release"
+      ? await readReleaseTree({
+          commitSha: source.commitSha,
+          environment,
+          runCommand,
+        })
+      : undefined;
   const stagingEvidence =
     options.phase === "apply-release"
       ? await stagingEvidenceReader({
+          allowedSigners: releaseTree.releaseAllowedSigners,
           commitTreeSha: source.treeSha,
           filePath: options.stagingEvidencePath,
           migration: releaseMigration,
@@ -147,8 +161,28 @@ export async function runProductionMigrationRollout({
             environment: "staging",
             provider: "supabase",
           }).projectRef,
+          verifySignature: ({ allowedSigners, filePath, serialized }) =>
+            verifyStagingReleaseEvidenceSignature({
+              allowedSigners,
+              environment,
+              filePath,
+              runCommand,
+              serialized,
+            }),
         })
       : undefined;
+  if (stagingEvidence) {
+    const attestedCommitTree = await readCommitTree(
+      stagingEvidence.commitSha,
+      runCommand,
+      environment,
+    );
+    if (attestedCommitTree !== stagingEvidence.treeSha) {
+      throw new Error(
+        "The attested staging commit does not resolve to its approved tree.",
+      );
+    }
+  }
   if (
     options.execute &&
     (options.stagingConfirmation !== stagingGateConfirmation ||
@@ -239,6 +273,7 @@ export async function runProductionMigrationRollout({
   await assertMigrationHistory({
     appliedVersions,
     migrationVersion,
+    releaseTree,
     repoRoot,
   });
 
@@ -276,15 +311,6 @@ export async function runProductionMigrationRollout({
       ...(source.treeSha ? { treeSha: source.treeSha } : {}),
     };
   }
-
-  const releaseTree =
-    options.phase === "apply-release"
-      ? await readReleaseTree({
-          commitSha: source.commitSha,
-          environment,
-          runCommand,
-        })
-      : undefined;
 
   const bundle = await createMigrationBundle({
     releaseTree,
@@ -564,10 +590,14 @@ async function readMigrationVersions(client, projectRef) {
 async function assertMigrationHistory({
   appliedVersions,
   migrationVersion,
+  releaseTree,
   repoRoot,
 }) {
-  const migrationsDirectory = join(repoRoot, "supabase", "migrations");
-  const files = (await readdir(migrationsDirectory))
+  const files = (
+    releaseTree
+      ? releaseTree.migrations.map(({ fileName }) => fileName)
+      : await readdir(join(repoRoot, "supabase", "migrations"))
+  )
     .filter((fileName) => migrationFilePattern.test(fileName))
     .sort();
   const localVersions = files.map((fileName) => fileName.slice(0, 14));
@@ -782,7 +812,11 @@ async function resolveReleaseSource({
     if (workingTreeStatus.trim()) {
       throw new Error("The production release working tree must be clean.");
     }
-    const localTree = await readLocalTree(runCommand, environment);
+    const localTree = await readLocalTree(
+      options.commitSha,
+      runCommand,
+      environment,
+    );
     if (localTree !== options.treeSha) {
       throw new Error("The local checkout does not match the approved tree.");
     }
@@ -818,8 +852,8 @@ async function resolveLocalCommit(runCommand, environment) {
   return result.stdout.trim();
 }
 
-async function resolveLocalTree(runCommand, environment) {
-  const result = runCommand("git", ["rev-parse", "HEAD^{tree}"], {
+async function resolveCommitTree(commitSha, runCommand, environment) {
+  const result = runCommand("git", ["rev-parse", `${commitSha}^{tree}`], {
     environment: cleanGitEnvironment(environment),
   });
   if (result.status !== 0) {

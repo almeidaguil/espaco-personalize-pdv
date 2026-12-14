@@ -368,18 +368,27 @@ describe("SupabaseStockMovementRepository", () => {
       sale_id: "sale-1",
       type: "sale" as const,
     };
-    const query = {
+    const pageQuery = {
       eq(column: string, value: string) {
-        calls.push(["eq", column, value]);
-        return query;
+        calls.push(["page-eq", column, value]);
+        return pageQuery;
       },
       order(column: string, options: unknown) {
         calls.push(["order", column, options]);
-        return query;
+        return pageQuery;
       },
       async range(from: number, to: number) {
         calls.push(["range", from, to]);
-        return { count: 37, data: [row], error: null };
+        return { data: [row], error: null };
+      },
+    };
+    const countQuery = {
+      eq(column: string, value: string) {
+        calls.push(["count-eq", column, value]);
+        return countQuery;
+      },
+      then(resolve: (value: unknown) => unknown) {
+        return Promise.resolve({ count: 37, error: null }).then(resolve);
       },
     };
     const client = {
@@ -388,7 +397,9 @@ describe("SupabaseStockMovementRepository", () => {
         return {
           select(columns: string, options: unknown) {
             calls.push(["select", columns, options]);
-            return query;
+            return (options as { head?: boolean } | undefined)?.head
+              ? countQuery
+              : pageQuery;
           },
         };
       },
@@ -415,16 +426,52 @@ describe("SupabaseStockMovementRepository", () => {
     });
     expect(calls).toEqual([
       ["from", "stock_movements"],
+      ["select", "id", { count: "exact", head: true }],
+      ["count-eq", "type", "sale"],
+      ["from", "stock_movements"],
       [
         "select",
         "id,product_id,type,quantity_change,sale_id,created_at",
-        { count: "exact" },
+        undefined,
       ],
-      ["eq", "type", "sale"],
+      ["page-eq", "type", "sale"],
       ["order", "created_at", { ascending: false }],
       ["order", "id", { ascending: false }],
       ["range", 10, 19],
     ]);
+  });
+
+  it("clamps the range before querying PostgREST when the page is above the total", async () => {
+    const ranges: number[][] = [];
+    const countQuery = {
+      then(resolve: (value: unknown) => unknown) {
+        return Promise.resolve({ count: 4, error: null }).then(resolve);
+      },
+    };
+    const pageQuery = {
+      order() {
+        return pageQuery;
+      },
+      async range(from: number, to: number) {
+        ranges.push([from, to]);
+        return { data: [], error: null };
+      },
+    };
+    const client = {
+      from() {
+        return {
+          select(_columns: string, options?: { head?: boolean }) {
+            return options?.head ? countQuery : pageQuery;
+          },
+        };
+      },
+    };
+    const repository = new SupabaseStockMovementRepository(client as never);
+
+    await expect(
+      repository.listPage({ page: 999, pageSize: 8 }),
+    ).resolves.toMatchObject({ page: 1, success: true, totalCount: 4 });
+    expect(ranges).toEqual([[0, 7]]);
   });
 
   it("records adjustments through the atomic RPC", async () => {

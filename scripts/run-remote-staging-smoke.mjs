@@ -12,6 +12,9 @@ import { resolveRemoteStagingSmokeEnvironment } from "./remote-staging-smoke-env
 import { runCliCommand } from "./run-cli-command.mjs";
 import { createVercelManagementClient } from "./vercel-management-client.mjs";
 
+const commitShaPattern = /^[a-f0-9]{40}$/;
+const deploymentIdPattern = /^dpl_[A-Za-z0-9]+$/;
+
 /**
  * @param {{
  *   args?: string[],
@@ -59,6 +62,9 @@ export async function runManagedRemoteStagingSmoke({
   const smokeEnvironmentBase = { ...environment };
   delete smokeEnvironmentBase.VERCEL_AUTOMATION_BYPASS_SECRET;
   delete smokeEnvironmentBase.VERCEL_TOKEN;
+  if (options.deploymentUrl) {
+    smokeEnvironmentBase.E2E_BASE_URL = options.deploymentUrl;
+  }
 
   resolveRemoteStagingSmokeEnvironment(
     {
@@ -66,11 +72,19 @@ export async function runManagedRemoteStagingSmoke({
       VERCEL_AUTOMATION_BYPASS_SECRET: "preflight-placeholder",
     },
     parsedManifest,
+    { expectedBaseUrl: options.deploymentUrl },
   );
 
   const client =
     protectionClient ??
     createVercelManagementClient({ authToken: environment.VERCEL_TOKEN });
+  if (options.deploymentId) {
+    const deployment = await client.getDeployment(
+      options.deploymentId,
+      target.orgId,
+    );
+    assertSmokeDeployment(deployment, options, target);
+  }
   const readProtection = () =>
     client.getProject(target.projectId, target.orgId);
   const initialProtection = await readProtection();
@@ -107,7 +121,9 @@ export async function runManagedRemoteStagingSmoke({
       ...smokeEnvironmentBase,
       VERCEL_AUTOMATION_BYPASS_SECRET: bypassSecret,
     };
-    resolveRemoteStagingSmokeEnvironment(smokeEnvironment, parsedManifest);
+    resolveRemoteStagingSmokeEnvironment(smokeEnvironment, parsedManifest, {
+      expectedBaseUrl: options.deploymentUrl,
+    });
     const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
     const smoke = runCommand(
       npmCommand,
@@ -151,7 +167,39 @@ export async function runManagedRemoteStagingSmoke({
 
   if (cleanupFailure) throw cleanupFailure;
   if (operationFailure) throw operationFailure;
-  return { bypassesAfter: 0, smokeStatus: "passed" };
+  return {
+    bypassesAfter: 0,
+    ...(options.deploymentId
+      ? {
+          commitSha: options.commitSha,
+          deploymentId: options.deploymentId,
+          deploymentUrl: options.deploymentUrl,
+          sourceRef: options.sourceRef,
+        }
+      : {}),
+    smokeStatus: "passed",
+  };
+}
+
+function assertSmokeDeployment(deployment, options, target) {
+  const deploymentId = deployment?.uid ?? deployment?.id;
+  const deploymentUrl = deployment?.url?.startsWith("http")
+    ? deployment.url
+    : `https://${deployment?.url}`;
+  if (
+    deploymentId !== options.deploymentId ||
+    deployment?.name !== target.projectName ||
+    deployment?.readyState !== "READY" ||
+    deploymentUrl !== options.deploymentUrl ||
+    deployment?.gitSource?.sha !== options.commitSha ||
+    deployment?.gitSource?.ref !== options.commitSha ||
+    deployment?.gitSource?.repoId !== target.repositoryId ||
+    deployment?.meta?.roberto_environment !== "staging" ||
+    deployment?.meta?.roberto_source_ref !== options.sourceRef ||
+    deployment?.meta?.roberto_commit_sha !== options.commitSha
+  ) {
+    throw new Error("Remote smoke deployment identity is divergent.");
+  }
 }
 
 function assertExpectedBypass(protectionBypass = {}, expectedSecret) {
@@ -173,11 +221,46 @@ function assertVercelAuthentication(project) {
 
 function parseArguments(args) {
   const confirmationIndex = args.indexOf("--confirm-project");
+  const deploymentId = readOption(args, "--deployment-id");
+  const deploymentUrl = readOption(args, "--deployment-url");
+  const sourceRef = readOption(args, "--source-ref");
+  const commitSha = readOption(args, "--commit-sha");
+  const identityValues = [deploymentId, deploymentUrl, sourceRef, commitSha];
+  if (identityValues.some(Boolean) && identityValues.some((value) => !value)) {
+    throw new Error("Remote smoke deployment identity must be complete.");
+  }
+  if (
+    deploymentId &&
+    (!deploymentIdPattern.test(deploymentId) ||
+      !commitShaPattern.test(commitSha) ||
+      sourceRef !== "develop" ||
+      !isHttpsVercelUrl(deploymentUrl))
+  ) {
+    throw new Error("Remote smoke deployment identity is invalid.");
+  }
   return {
+    commitSha,
     confirmation:
       confirmationIndex === -1 ? undefined : args[confirmationIndex + 1],
+    deploymentId,
+    deploymentUrl,
     execute: args.includes("--execute"),
+    sourceRef,
   };
+}
+
+function readOption(args, name) {
+  const index = args.indexOf(name);
+  return index === -1 ? undefined : args[index + 1];
+}
+
+function isHttpsVercelUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname.endsWith(".vercel.app");
+  } catch {
+    return false;
+  }
 }
 
 async function runCli() {

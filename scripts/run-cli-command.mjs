@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 export function runCliCommand(
   command,
   args,
-  { commandInterpreter = process.env.ComSpec, environment },
+  { commandInterpreter = process.env.ComSpec, environment, input = undefined },
   { platform = process.platform, spawn = spawnSync } = {},
 ) {
   const useCommandInterpreter =
@@ -17,6 +17,7 @@ export function runCliCommand(
   const result = spawn(executable, commandArgs, {
     encoding: "utf8",
     env: environment,
+    ...(input === undefined ? {} : { input }),
     shell: false,
   });
 

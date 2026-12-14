@@ -347,10 +347,10 @@ git commit -S -m "feat(ops): guard stock balance release rollout"
 
 - [x] **Step 6: Endurecer o rollout apos code review**
 
-Materializar `apply-release` diretamente dos objetos do commit no Git, gerar
-atestacao persistente depois dos gates de staging e exigir a evidencia para a
-arvore exata em producao. Tornar a limpeza do smoke resiliente a respostas de
-rede perdidas e normalizar paginas de historico acima do limite.
+Materializar `apply-release` diretamente dos objetos do commit no Git, executar
+os gates no deployment imutavel e gerar atestacao SSH assinada. Exigir JSON +
+`.sig`, rederivar a arvore em producao, tornar a limpeza do smoke resiliente a
+respostas de rede perdidas e limitar a pagina antes do `range` do PostgREST.
 
 ### Task 8: Snapshot 2.4.1, gates locais e promocao controlada
 
@@ -399,7 +399,7 @@ Fazer push da branch, abrir PR, exigir Quality, Database contract e E2E Release 
 
 - [ ] **Step 5: Staging antes de qualquer acao em `main`**
 
-Registrar SHA e `develop^{tree}` integrados; aplicar `apply-release` em staging, executar auditoria com `--exercise-over-limit`, deployar o SHA exato, verificar deployment e executar smoke remoto. Gerar `attest-release` fora do repositorio somente depois desses gates. Se qualquer etapa falhar, parar.
+Registrar SHA e `develop^{tree}` integrados; aplicar `apply-release` em staging, deployar o SHA exato e verificar deployment. Executar `attest-release`, que roda auditoria com mais de 1.000 movimentos e smoke no deployment imutavel e gera JSON + `.sig` fora do repositorio. Se qualquer etapa falhar, parar.
 
 - [ ] **Step 6: Criar snapshot de release a partir de `main`**
 

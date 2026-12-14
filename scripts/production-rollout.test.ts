@@ -11,7 +11,10 @@ import {
   readAndValidateProductionReleaseBackup,
   runProductionMigrationRollout,
 } from "./production-rollout.mjs";
-import { readAndValidateStagingReleaseEvidence } from "./staging-release-evidence.mjs";
+import {
+  readAndValidateStagingReleaseEvidence,
+  verifyStagingReleaseEvidenceSignature,
+} from "./staging-release-evidence.mjs";
 
 const manifest = structuredClone(manifestFixture);
 const projectRef = manifest.supabase.targets.production.projectRef;
@@ -260,6 +263,7 @@ describe("runProductionMigrationRollout", () => {
               ? { ...migration, contents: "-- approved immutable SQL\n" }
               : migration,
           ),
+          releaseAllowedSigners: releaseTreeFixture().releaseAllowedSigners,
         }),
         readWorkingTreeStatus: async () => "",
         runCommand,
@@ -316,6 +320,19 @@ describe("runProductionMigrationRollout", () => {
         readWorkingTreeStatus: async () => "",
       }),
     ).rejects.toThrow(/staging|migration/i);
+    expect(database.client.getProject).not.toHaveBeenCalled();
+  });
+
+  test("release rejects an attested commit that does not resolve to the approved tree", async () => {
+    const database = createDatabaseClient(preReleaseVersions());
+
+    await expect(
+      run({
+        args: releaseArgs(),
+        managementClient: database.client,
+        readCommitTree: async () => "e".repeat(40),
+      }),
+    ).rejects.toThrow(/attested staging commit/i);
     expect(database.client.getProject).not.toHaveBeenCalled();
   });
 
@@ -556,11 +573,13 @@ describe("readAndValidateStagingReleaseEvidence", () => {
 
     await expect(
       readAndValidateStagingReleaseEvidence({
+        allowedSigners: "roberto-release ssh-ed25519 trusted",
         commitTreeSha: treeSha,
         filePath: evidencePath,
         migration: releaseMigration,
         now,
         projectRef: manifest.supabase.targets.staging.projectRef,
+        verifySignature: vi.fn().mockResolvedValue(undefined),
       }),
     ).resolves.toMatchObject({
       deploymentId: "dpl_StagingRollout123",
@@ -573,13 +592,49 @@ describe("readAndValidateStagingReleaseEvidence", () => {
 
     await expect(
       readAndValidateStagingReleaseEvidence({
+        allowedSigners: "roberto-release ssh-ed25519 trusted",
         commitTreeSha: "e".repeat(40),
         filePath: evidencePath,
         migration: releaseMigration,
         now,
         projectRef: manifest.supabase.targets.staging.projectRef,
+        verifySignature: vi.fn().mockResolvedValue(undefined),
       }),
     ).rejects.toThrow(/approved production tree/i);
+  });
+});
+
+describe("verifyStagingReleaseEvidenceSignature", () => {
+  test("verifies the evidence contents against the trusted release signer", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pdv-signature-test-"));
+    temporaryPaths.push(directory);
+    const filePath = join(directory, "evidence.json");
+    await writeFile(filePath, "signed contents", "utf8");
+    await writeFile(`${filePath}.sig`, "signature", "utf8");
+    const runCommand = vi.fn<RunCommand>(() => ({
+      status: 0,
+      stderr: "",
+      stdout: "Good signature",
+    }));
+
+    await verifyStagingReleaseEvidenceSignature({
+      allowedSigners: "roberto-release ssh-ed25519 trusted-key\n",
+      environment: { SUPABASE_SECRET_KEY: "must-not-leak" },
+      filePath,
+      runCommand,
+      serialized: "signed contents",
+    });
+
+    expect(runCommand).toHaveBeenCalledWith(
+      "ssh-keygen",
+      expect.arrayContaining(["-Y", "verify", "-I", "roberto-release"]),
+      expect.objectContaining({
+        environment: expect.not.objectContaining({
+          SUPABASE_SECRET_KEY: expect.anything(),
+        }),
+        input: "signed contents",
+      }),
+    );
   });
 });
 
@@ -602,6 +657,7 @@ function run(overrides: Record<string, unknown> = {}) {
     now: () => now,
     readLocalCommit: async () => commitSha,
     readLocalTree: async () => treeSha,
+    readCommitTree: async () => treeSha,
     readReleaseTree: async () => releaseTreeFixture(),
     readWorkingTreeStatus: async () => "",
     readSourceCommit: async () => commitSha,
@@ -611,8 +667,10 @@ function run(overrides: Record<string, unknown> = {}) {
       stdout: migrationPlan(foundationMigration),
     })),
     stagingEvidenceReader: vi.fn().mockResolvedValue({
+      commitSha: "a".repeat(40),
       deploymentId: "dpl_StagingRollout123",
       evidenceSha256: "a".repeat(64),
+      treeSha,
     }),
     ...overrides,
   });
@@ -643,6 +701,10 @@ function releaseTreeFixture() {
         ),
         fileName,
       })),
+    releaseAllowedSigners: readFileSync(
+      resolve("config/release-allowed-signers"),
+      "utf8",
+    ),
   };
 }
 
@@ -886,17 +948,30 @@ async function createStagingEvidenceFixture() {
       commitSha: "a".repeat(40),
       deploymentId: "dpl_StagingRollout123",
       deploymentReady: true,
+      deploymentUrl: "https://roberto-staging-rollout.vercel.app",
       environment: "staging",
       migration: releaseMigration,
       migrationRecorded: true,
       projectRef: manifest.supabase.targets.staging.projectRef,
       remoteSmoke: {
+        bypassesAfter: 0,
+        commitSha: "a".repeat(40),
+        deploymentId: "dpl_StagingRollout123",
+        deploymentUrl: "https://roberto-staging-rollout.vercel.app",
         scenario: "stock-balance-over-1000",
+        sourceRef: "develop",
         status: "passed",
       },
       schemaVersion: 1,
       sourceRef: "develop",
-      stockAudit: { exerciseOverLimit: true, status: "passed" },
+      stockAudit: {
+        exerciseOverLimit: true,
+        mismatchCount: 0,
+        movementCount: 1_001,
+        negativeBalanceCount: 0,
+        projectedBalanceCount: 1,
+        status: "passed",
+      },
       treeSha,
     }),
     "utf8",

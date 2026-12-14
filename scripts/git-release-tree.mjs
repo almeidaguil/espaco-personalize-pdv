@@ -19,6 +19,7 @@ export async function readSupabaseReleaseTreeFromGit({
       "--name-only",
       commitSha,
       "--",
+      "config/release-allowed-signers",
       "supabase/config.toml",
       "supabase/migrations",
     ],
@@ -32,6 +33,9 @@ export async function readSupabaseReleaseTreeFromGit({
     .filter(Boolean);
   if (!paths.includes("supabase/config.toml")) {
     throw new Error("The approved release tree has no Supabase config.");
+  }
+  if (!paths.includes("config/release-allowed-signers")) {
+    throw new Error("The approved release tree has no trusted release signer.");
   }
 
   const migrationPaths = paths
@@ -47,6 +51,12 @@ export async function readSupabaseReleaseTreeFromGit({
     path: "supabase/config.toml",
     runCommand,
   });
+  const releaseAllowedSigners = readGitBlob({
+    commitSha,
+    environment: gitEnvironment,
+    path: "config/release-allowed-signers",
+    runCommand,
+  });
   const migrations = migrationPaths.map((path) => ({
     contents: readGitBlob({
       commitSha,
@@ -57,7 +67,7 @@ export async function readSupabaseReleaseTreeFromGit({
     fileName: path.match(migrationPathPattern)[1],
   }));
 
-  return { configToml, migrations };
+  return { configToml, migrations, releaseAllowedSigners };
 }
 
 function readGitBlob({ commitSha, environment, path, runCommand }) {

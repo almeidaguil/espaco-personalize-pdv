@@ -392,9 +392,10 @@ inesperada ou alvo divergente bloqueia a escrita.
 
 Após deploy e aprovação em staging, a promoção para `main` deve preservar o
 mesmo hash de árvore, ainda que o SHA mude por squash. Depois da migration,
-deployment, verify, auditoria acima de 1.000 movimentos e smoke remoto, gerar a
-atestação com `attest-release` e guardá-la fora do repositório. Produção exige
-essa atestação com menos de 24 horas, backup recente, `main` remoto e local no
+deployment e verify, `attest-release` executa a auditoria acima de 1.000
+movimentos e o smoke no deployment imutável, gera o JSON e seu `.sig` e os
+mantém fora do repositório. Produção exige a assinatura SSH confiável e essa
+atestação com menos de 24 horas, backup recente, `main` remoto e local no
 SHA informado, árvore igual à aprovada em staging e confirmação literal
 `STAGING_RELEASE_GATE_PASSED`. Produção permanece
 somente leitura nos smokes; a auditoria de saldo registra apenas totais

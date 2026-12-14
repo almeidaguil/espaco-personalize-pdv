@@ -76,8 +76,12 @@ type SupabaseStockBalanceListResult = PromiseLike<{
 }>;
 
 type SupabaseStockMovementPageResult = PromiseLike<{
-  count: number | null;
   data: SupabaseStockMovementRow[] | null;
+  error: SupabaseError | null;
+}>;
+
+type SupabaseStockMovementCountResult = PromiseLike<{
+  count: number | null;
   error: SupabaseError | null;
 }>;
 
@@ -116,12 +120,17 @@ type SupabaseStockMovementPageQuery = {
   range(from: number, to: number): SupabaseStockMovementPageResult;
 };
 
+type SupabaseStockMovementCountQuery = SupabaseStockMovementCountResult & {
+  eq(column: "type", value: StockMovementType): SupabaseStockMovementCountQuery;
+};
+
 type SupabaseStockMovementPageClient = {
   from(table: "stock_movements"): {
     select(
-      columns: string,
-      options: { count: "exact" },
-    ): SupabaseStockMovementPageQuery;
+      columns: "id",
+      options: { count: "exact"; head: true },
+    ): SupabaseStockMovementCountQuery;
+    select(columns: string): SupabaseStockMovementPageQuery;
   };
 };
 
@@ -234,12 +243,29 @@ export class SupabaseStockMovementRepository
   ): Promise<ListStockMovementsPageResult> {
     const pageClient = this
       .supabaseClient as unknown as SupabaseStockMovementPageClient;
-    let query = pageClient
+    let countQuery = pageClient
       .from("stock_movements")
-      .select(stockMovementColumns, { count: "exact" });
-    if (input.type) query = query.eq("type", input.type);
-    const start = (input.page - 1) * input.pageSize;
-    const response = await query
+      .select("id", { count: "exact", head: true });
+    if (input.type) countQuery = countQuery.eq("type", input.type);
+    const countResponse = await countQuery;
+    if (
+      countResponse.error ||
+      countResponse.count === null ||
+      !Number.isSafeInteger(countResponse.count)
+    ) {
+      return { error: "unknown", success: false };
+    }
+
+    const page = Math.min(
+      input.page,
+      Math.max(1, Math.ceil(countResponse.count / input.pageSize)),
+    );
+    let pageQuery = pageClient
+      .from("stock_movements")
+      .select(stockMovementColumns);
+    if (input.type) pageQuery = pageQuery.eq("type", input.type);
+    const start = (page - 1) * input.pageSize;
+    const response = await pageQuery
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
       .range(start, start + input.pageSize - 1);
@@ -247,21 +273,16 @@ export class SupabaseStockMovementRepository
       .array(stockMovementRowSchema)
       .safeParse(response.data);
 
-    if (
-      response.error ||
-      !parsedMovements.success ||
-      response.count === null ||
-      !Number.isSafeInteger(response.count)
-    ) {
+    if (response.error || !parsedMovements.success) {
       return { error: "unknown", success: false };
     }
 
     return {
       movements: parsedMovements.data.map(toStockMovement),
-      page: input.page,
+      page,
       pageSize: input.pageSize,
       success: true,
-      totalCount: response.count,
+      totalCount: countResponse.count,
     };
   }
 

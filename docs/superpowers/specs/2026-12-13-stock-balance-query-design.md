@@ -112,9 +112,10 @@ A fase concreta sera `apply-release`, com `--source-ref`, `--commit-sha` e
 sera retomavel quando essa versao ja estiver aplicada. Em staging, o smoke
 criara fixture com IDs exclusivos e comprovara sua remocao; em producao, o
 smoke permanecera somente leitura. Depois de migration, deployment, verify,
-auditoria acima de 1.000 movimentos e smoke em staging, `attest-release`
-persistira esses fatos, projeto, SHA e arvore em evidencia externa. Producao
-exigira evidencia recente vinculada a sua arvore exata.
+auditoria acima de 1.000 movimentos e smoke no deployment imutavel em staging,
+`attest-release` persistira esses resultados, projeto, SHA e arvore em
+evidencia externa assinada por SSH. Producao exigira o JSON, seu `.sig` e a
+chave confiavel versionada, alem de rederivar a arvore do commit atestado.
 
 Sequencia obrigatoria:
 

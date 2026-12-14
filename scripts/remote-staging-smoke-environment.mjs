@@ -1,7 +1,11 @@
 import { buildSupabaseUrl } from "./supabase-management-client.mjs";
 import { resolveRemoteTarget } from "./remote-environment-policy.mjs";
 
-export function resolveRemoteStagingSmokeEnvironment(environment, manifest) {
+export function resolveRemoteStagingSmokeEnvironment(
+  environment,
+  manifest,
+  { expectedBaseUrl = undefined } = {},
+) {
   const vercelTarget = resolveRemoteTarget(manifest, {
     environment: "staging",
     provider: "vercel",
@@ -33,10 +37,10 @@ export function resolveRemoteStagingSmokeEnvironment(environment, manifest) {
       "The Vercel staging URL must be registered for remote smoke.",
     );
   }
-  const expectedBaseUrl = new URL(vercelTarget.siteUrl);
+  const approvedBaseUrl = new URL(expectedBaseUrl ?? vercelTarget.siteUrl);
   if (
     baseUrl.protocol !== "https:" ||
-    baseUrl.hostname !== expectedBaseUrl.hostname ||
+    baseUrl.hostname !== approvedBaseUrl.hostname ||
     baseUrl.username ||
     baseUrl.password
   ) {

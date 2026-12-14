@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -200,6 +200,7 @@ describe("runStagingRollout", () => {
               ? { ...migration, contents: "-- approved immutable SQL\n" }
               : migration,
           ),
+          releaseAllowedSigners: releaseTreeFixture().releaseAllowedSigners,
         }),
         runCommand,
       }),
@@ -332,6 +333,22 @@ describe("runStagingRollout", () => {
         releaseMigration.slice(0, 14),
       ],
     });
+    const stockBalanceVerifier = vi.fn().mockResolvedValue({
+      environment: "staging",
+      mismatchCount: 0,
+      movementCount: 1_001,
+      negativeBalanceCount: 0,
+      projectedBalanceCount: 1,
+      projectRef,
+    });
+    const remoteSmokeRunner = vi.fn().mockResolvedValue({
+      bypassesAfter: 0,
+      commitSha,
+      deploymentId,
+      deploymentUrl: "https://roberto-staging-rollout.vercel.app",
+      smokeStatus: "passed",
+      sourceRef: "develop",
+    });
 
     await expect(
       run({
@@ -348,10 +365,11 @@ describe("runStagingRollout", () => {
           deploymentId,
           "--evidence-output",
           evidencePath,
-          "--confirm-stock-audit",
-          "STAGING_STOCK_AUDIT_PASSED",
-          "--confirm-remote-smoke",
-          "STAGING_REMOTE_SMOKE_PASSED",
+          "--execute",
+          "--confirm-project",
+          projectId,
+          "--confirm-database-ref",
+          projectRef,
         ],
         environment: {
           ...databaseEnvironment(),
@@ -361,7 +379,9 @@ describe("runStagingRollout", () => {
         readLocalCommit: async () => commitSha,
         readLocalTree: async () => treeSha,
         readWorkingTreeStatus: async () => "",
+        remoteSmokeRunner,
         resolveSourceCommit: async () => commitSha,
+        stockBalanceVerifier,
         vercelClient: createVercelClient(),
       }),
     ).resolves.toMatchObject({
@@ -378,10 +398,39 @@ describe("runStagingRollout", () => {
       migration: releaseMigration,
       migrationRecorded: true,
       projectRef,
-      remoteSmoke: { status: "passed" },
-      stockAudit: { exerciseOverLimit: true, status: "passed" },
+      remoteSmoke: {
+        bypassesAfter: 0,
+        commitSha,
+        deploymentId,
+        status: "passed",
+      },
+      stockAudit: {
+        exerciseOverLimit: true,
+        mismatchCount: 0,
+        status: "passed",
+      },
       treeSha,
     });
+    expect(stockBalanceVerifier).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmation: projectRef,
+        environment: "staging",
+        exerciseOverLimit: true,
+      }),
+    );
+    expect(remoteSmokeRunner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "--execute",
+          "--confirm-project",
+          projectId,
+          "--deployment-id",
+          deploymentId,
+          "--commit-sha",
+          commitSha,
+        ]),
+      }),
+    );
   });
 
   test("deployment is pinned to the exact develop SHA and gets a stable alias", async () => {
@@ -699,8 +748,10 @@ function run({
   readLocalTree,
   readReleaseTree,
   readWorkingTreeStatus,
+  remoteSmokeRunner,
   resolveSourceCommit,
   runCommand,
+  stockBalanceVerifier,
   vercelClient,
 }: {
   args?: string[];
@@ -710,8 +761,24 @@ function run({
   readLocalTree?: () => Promise<string>;
   readReleaseTree?: () => Promise<ReturnType<typeof releaseTreeFixture>>;
   readWorkingTreeStatus?: () => Promise<string>;
+  remoteSmokeRunner?: () => Promise<{
+    bypassesAfter: 0;
+    commitSha: string;
+    deploymentId: string;
+    deploymentUrl: string;
+    smokeStatus: "passed";
+    sourceRef: "develop";
+  }>;
   resolveSourceCommit?: ResolveSourceCommit;
   runCommand?: RunCommand;
+  stockBalanceVerifier?: () => Promise<{
+    environment: "staging";
+    mismatchCount: 0;
+    movementCount: number;
+    negativeBalanceCount: 0;
+    projectedBalanceCount: number;
+    projectRef: string;
+  }>;
   vercelClient?: ReturnType<typeof createVercelClient>;
 } = {}) {
   return runStagingRollout({
@@ -723,9 +790,33 @@ function run({
     readLocalTree,
     readReleaseTree: readReleaseTree ?? (async () => releaseTreeFixture()),
     readWorkingTreeStatus,
+    remoteSmokeRunner:
+      remoteSmokeRunner ??
+      (async () => ({
+        bypassesAfter: 0,
+        commitSha,
+        deploymentId,
+        deploymentUrl: "https://roberto-staging-rollout.vercel.app",
+        smokeStatus: "passed",
+        sourceRef: "develop" as const,
+      })),
     repoRoot: resolve("."),
     resolveSourceCommit,
     runCommand,
+    evidenceSigner: async ({ filePath }: { filePath: string }) => {
+      await writeFile(`${filePath}.sig`, "test-signature", "utf8");
+    },
+    evidenceSignatureVerifier: async () => undefined,
+    stockBalanceVerifier:
+      stockBalanceVerifier ??
+      (async () => ({
+        environment: "staging" as const,
+        mismatchCount: 0,
+        movementCount: 1_001,
+        negativeBalanceCount: 0,
+        projectedBalanceCount: 1,
+        projectRef,
+      })),
     tempRoot: createTemporaryRoot,
     vercelClient,
     wait: async () => undefined,
@@ -744,6 +835,10 @@ function releaseTreeFixture() {
         ),
         fileName,
       })),
+    releaseAllowedSigners: readFileSync(
+      resolve("config/release-allowed-signers"),
+      "utf8",
+    ),
   };
 }
 

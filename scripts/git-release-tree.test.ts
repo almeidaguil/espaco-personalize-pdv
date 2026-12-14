@@ -15,6 +15,7 @@ describe("readSupabaseReleaseTreeFromGit", () => {
             status: 0,
             stderr: "",
             stdout: [
+              "config/release-allowed-signers",
               "supabase/config.toml",
               "supabase/migrations/20260101000000_first.sql",
               "supabase/migrations/20260202000000_second.sql",
@@ -28,7 +29,9 @@ describe("readSupabaseReleaseTreeFromGit", () => {
           stdout:
             path === "supabase/config.toml"
               ? 'project_id = "approved"\n'
-              : `-- ${path}\n`,
+              : path === "config/release-allowed-signers"
+                ? "roberto-release ssh-ed25519 trusted-key\n"
+                : `-- ${path}\n`,
         };
       },
     );
@@ -55,6 +58,7 @@ describe("readSupabaseReleaseTreeFromGit", () => {
           fileName: "20260202000000_second.sql",
         },
       ],
+      releaseAllowedSigners: "roberto-release ssh-ed25519 trusted-key\n",
     });
     expect(runCommand).toHaveBeenCalledWith(
       "git",
