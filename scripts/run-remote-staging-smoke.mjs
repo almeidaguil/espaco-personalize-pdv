@@ -21,7 +21,7 @@ const deploymentIdPattern = /^dpl_[A-Za-z0-9]+$/;
  *   environment: any,
  *   manifest: any,
  *   protectionClient?: any,
- *   runCommand?: (command: string, args: string[], options: { environment: any }) => { status: number, stderr: string, stdout: string },
+ *   runCommand?: (command: string, args: string[], options: { environment: any, timeoutMs: number }) => { status: number, stderr: string, stdout: string },
  *   secretGenerator?: () => string,
  * }} parameters
  */
@@ -62,8 +62,10 @@ export async function runManagedRemoteStagingSmoke({
   const smokeEnvironmentBase = { ...environment };
   delete smokeEnvironmentBase.VERCEL_AUTOMATION_BYPASS_SECRET;
   delete smokeEnvironmentBase.VERCEL_TOKEN;
+  delete smokeEnvironmentBase.STAGING_SMOKE_DEPLOYMENT_URL;
   if (options.deploymentUrl) {
     smokeEnvironmentBase.E2E_BASE_URL = options.deploymentUrl;
+    smokeEnvironmentBase.STAGING_SMOKE_DEPLOYMENT_URL = options.deploymentUrl;
   }
 
   resolveRemoteStagingSmokeEnvironment(
@@ -124,11 +126,15 @@ export async function runManagedRemoteStagingSmoke({
     resolveRemoteStagingSmokeEnvironment(smokeEnvironment, parsedManifest, {
       expectedBaseUrl: options.deploymentUrl,
     });
-    const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
     const smoke = runCommand(
-      npmCommand,
-      ["run", "test:e2e:staging-smoke:raw"],
-      { environment: smokeEnvironment },
+      process.execPath,
+      [
+        "node_modules/@playwright/test/cli.js",
+        "test",
+        "--config",
+        "playwright.remote-staging.config.ts",
+      ],
+      { environment: smokeEnvironment, timeoutMs: 450_000 },
     );
     if (smoke.status !== 0) {
       throw new Error("Remote staging smoke failed.");
@@ -165,6 +171,12 @@ export async function runManagedRemoteStagingSmoke({
     }
   }
 
+  if (cleanupFailure && operationFailure) {
+    throw new AggregateError(
+      [operationFailure, cleanupFailure],
+      `Remote staging smoke did not complete: ${cleanupFailure.message}`,
+    );
+  }
   if (cleanupFailure) throw cleanupFailure;
   if (operationFailure) throw operationFailure;
   return {
@@ -257,7 +269,11 @@ function readOption(args, name) {
 function isHttpsVercelUrl(value) {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.hostname.endsWith(".vercel.app");
+    return (
+      url.protocol === "https:" &&
+      url.hostname.endsWith(".vercel.app") &&
+      url.href === new URL("/", url).href
+    );
   } catch {
     return false;
   }

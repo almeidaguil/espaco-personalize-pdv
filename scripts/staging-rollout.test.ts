@@ -465,8 +465,7 @@ describe("runStagingRollout", () => {
       ["ls-remote", "origin", "refs/heads/develop"],
       {
         environment: {
-          VERCEL_TOKEN: undefined,
-          VERCEL_OIDC_TOKEN: undefined,
+          GIT_NO_REPLACE_OBJECTS: "1",
         },
       },
     );

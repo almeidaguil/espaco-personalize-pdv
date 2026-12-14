@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
 import { createClient } from "@supabase/supabase-js";
@@ -69,7 +69,7 @@ test("remote staging shows a complete balance beyond the API row limit and remov
 }) => {
   test.setTimeout(180_000);
   const fixture = buildStockBalanceScaleFixture();
-  const cashOpeningAmountInCents = randomInt(1_000_000_000, 2_000_000_000);
+  const cashSessionId = randomUUID();
   const adminClient = createRemoteClient(
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
   );
@@ -92,27 +92,24 @@ test("remote staging shows a complete balance beyond the API row limit and remov
   expect(openSessions).toEqual([]);
 
   pendingCleanup = {
-    adminClient,
-    cashOpeningAmountInCents,
+    cashSessionId,
     fixture,
     serviceClient,
   };
   await insertStockBalanceScaleFixture(serviceClient, fixture);
 
-  const openedAfterUtc = new Date(Date.now() - 60_000).toISOString();
-  let cashSessionResponse;
-  try {
-    cashSessionResponse = await adminClient.rpc("open_cash_session_v3", {
-      p_opening_amount_in_cents: cashOpeningAmountInCents,
-    });
-  } catch (error) {
-    pendingCleanup.cashSessionRecovery = { openedAfterUtc, operatorId };
-    throw error;
-  }
+  const cashSessionResponse = await serviceClient
+    .from("cash_sessions")
+    .insert({
+      id: cashSessionId,
+      opening_amount_in_cents: 0,
+      operator_id: operatorId,
+      status: "open",
+    })
+    .select("id")
+    .single();
   expect(cashSessionResponse.error).toBeNull();
-  expect(cashSessionResponse.data).not.toBeNull();
-  const cashSessionId = cashSessionResponse.data!.id;
-  pendingCleanup.cashSessionId = cashSessionId;
+  expect(cashSessionResponse.data?.id).toBe(cashSessionId);
 
   await loginThroughUi(page);
   await page.goto("/stock");

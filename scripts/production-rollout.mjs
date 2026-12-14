@@ -16,7 +16,10 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
 import { createProductionEnvironmentFingerprint } from "./production-environment-fingerprint.mjs";
-import { readSupabaseReleaseTreeFromGit } from "./git-release-tree.mjs";
+import {
+  cleanGitEnvironment,
+  readSupabaseReleaseTreeFromGit,
+} from "./git-release-tree.mjs";
 import { loadProductionCutoverState } from "./production-cutover-state.mjs";
 import {
   loadRemoteEnvironmentManifest,
@@ -872,20 +875,6 @@ async function resolveWorkingTreeStatus(runCommand, environment) {
     throw new Error("Unable to inspect the local production release checkout.");
   }
   return result.stdout;
-}
-
-function cleanGitEnvironment(environment) {
-  const result = { ...environment };
-  for (const name of [
-    "SUPABASE_ACCESS_TOKEN",
-    "SUPABASE_DB_PASSWORD",
-    "SUPABASE_SECRET_KEY",
-    "VERCEL_OIDC_TOKEN",
-    "VERCEL_TOKEN",
-  ]) {
-    delete result[name];
-  }
-  return result;
 }
 
 function requireEnvironmentVariables(environment, names) {

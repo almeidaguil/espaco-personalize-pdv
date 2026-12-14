@@ -82,8 +82,8 @@ function assertGitCommand(result, message) {
   if (result.status !== 0) throw new Error(message);
 }
 
-function cleanGitEnvironment(environment) {
-  const result = { ...environment };
+export function cleanGitEnvironment(environment) {
+  const result = { ...environment, GIT_NO_REPLACE_OBJECTS: "1" };
   for (const name of [
     "SUPABASE_ACCESS_TOKEN",
     "SUPABASE_DB_PASSWORD",

@@ -15,6 +15,7 @@ const smokeEnvironment = resolveRemoteStagingSmokeEnvironment(
 export default defineConfig({
   expect: { timeout: 10_000 },
   fullyParallel: false,
+  globalTimeout: 420_000,
   projects: [
     {
       name: "remote-staging-chromium",

@@ -12,7 +12,10 @@ import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { createSupabaseManagementClient } from "./supabase-management-client.mjs";
-import { readSupabaseReleaseTreeFromGit } from "./git-release-tree.mjs";
+import {
+  cleanGitEnvironment,
+  readSupabaseReleaseTreeFromGit,
+} from "./git-release-tree.mjs";
 import {
   loadRemoteEnvironmentManifest,
   resolveRemoteTarget,
@@ -955,20 +958,6 @@ function resolveLocalGitValue(
     throw new Error("Unable to inspect the local release checkout.");
   }
   return result.stdout.trim();
-}
-
-function cleanGitEnvironment(environment) {
-  const result = { ...environment };
-  for (const name of [
-    "SUPABASE_ACCESS_TOKEN",
-    "SUPABASE_DB_PASSWORD",
-    "SUPABASE_SECRET_KEY",
-    "VERCEL_OIDC_TOKEN",
-    "VERCEL_TOKEN",
-  ]) {
-    delete result[name];
-  }
-  return result;
 }
 
 async function verifyVercelProject({ client, productionTarget, target }) {

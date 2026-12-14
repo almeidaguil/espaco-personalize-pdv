@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import { cleanupRemoteStagingFixture } from "../tests/e2e/support/staging-fixture-cleanup";
 
@@ -11,75 +11,41 @@ type QueryEvent = {
 };
 
 describe("cleanupRemoteStagingFixture", () => {
-  test("rediscovers a cash session when the open RPC response was lost", async () => {
+  test("only deletes the pre-generated cash session id", async () => {
     const events: QueryEvent[] = [];
-    const rpc = vi.fn().mockResolvedValue({ data: null, error: null });
 
     await cleanupRemoteStagingFixture({
-      adminClient: { rpc } as unknown as SupabaseClient,
-      cashOpeningAmountInCents: 1_234_567_890,
-      cashSessionRecovery: {
-        openedAfterUtc: "2026-12-14T00:00:00.000Z",
-        operatorId: "operator-1",
-      },
+      cashSessionId: "cash-session-owned",
       fixture: fixture(),
       serviceClient: createServiceClient(events),
     });
 
-    expect(rpc).toHaveBeenCalledWith(
-      "close_cash_session_v2",
-      expect.objectContaining({ p_cash_session_id: "cash-session-lost" }),
-    );
     expect(events).toContainEqual(
       expect.objectContaining({
-        filters: expect.arrayContaining([
-          ["opening_amount_in_cents", 1_234_567_890],
-        ]),
-        operation: "select",
-        table: "cash_sessions",
-      }),
-    );
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        filters: [["id", "cash-session-lost"]],
+        filters: [["id", "cash-session-owned"]],
         operation: "delete",
         table: "cash_sessions",
       }),
     );
-  });
-
-  test("does not discover or delete a preexisting cash session without recovery evidence", async () => {
-    const events: QueryEvent[] = [];
-    const rpc = vi.fn();
-
-    await cleanupRemoteStagingFixture({
-      adminClient: { rpc } as unknown as SupabaseClient,
-      cashOpeningAmountInCents: 1_234_567_890,
-      fixture: fixture(),
-      serviceClient: createServiceClient(events),
-    });
-
-    expect(rpc).not.toHaveBeenCalled();
     expect(events).not.toContainEqual(
       expect.objectContaining({
-        operation: "delete",
+        filters: expect.arrayContaining([["operator_id", expect.anything()]]),
         table: "cash_sessions",
       }),
     );
   });
 
-  test("continues exact-id cleanup after a lost close response", async () => {
+  test("accepts a lost delete response when exact-id verification proves cleanup", async () => {
     const events: QueryEvent[] = [];
+    const serviceClient = createServiceClient(events, {
+      rejectCashSessionDelete: true,
+    });
 
     await expect(
       cleanupRemoteStagingFixture({
-        adminClient: {
-          rpc: vi.fn().mockRejectedValue(new Error("response lost")),
-        } as unknown as SupabaseClient,
-        cashOpeningAmountInCents: 1_234_567_890,
         cashSessionId: "cash-session-known",
         fixture: fixture(),
-        serviceClient: createServiceClient(events),
+        serviceClient,
       }),
     ).resolves.toBeUndefined();
 
@@ -95,10 +61,13 @@ describe("cleanupRemoteStagingFixture", () => {
   });
 });
 
-function createServiceClient(events: QueryEvent[]) {
+function createServiceClient(
+  events: QueryEvent[],
+  options: { rejectCashSessionDelete?: boolean } = {},
+) {
   return {
     from(table: string) {
-      return new FakeQueryBuilder(table, events);
+      return new FakeQueryBuilder(table, events, options);
     },
   } as unknown as SupabaseClient;
 }
@@ -111,6 +80,7 @@ class FakeQueryBuilder implements PromiseLike<unknown> {
   constructor(
     private readonly table: string,
     private readonly events: QueryEvent[],
+    private readonly options: { rejectCashSessionDelete?: boolean },
   ) {}
 
   delete() {
@@ -154,16 +124,21 @@ class FakeQueryBuilder implements PromiseLike<unknown> {
       table: this.table,
     } satisfies QueryEvent;
     this.events.push(event);
-    const isDiscovery =
+    if (
+      this.options.rejectCashSessionDelete &&
       this.table === "cash_sessions" &&
-      this.operation === "select" &&
-      !this.head &&
-      this.filters.some(([column]) => column === "operator_id");
-    return Promise.resolve(
-      isDiscovery
-        ? { data: [{ id: "cash-session-lost" }], error: null }
-        : { count: this.head ? 0 : null, data: null, error: null },
-    ).then(onfulfilled, onrejected);
+      this.operation === "delete"
+    ) {
+      return Promise.reject(new Error("response lost")).then(
+        onfulfilled,
+        onrejected,
+      );
+    }
+    return Promise.resolve({
+      count: this.head ? 0 : null,
+      data: null,
+      error: null,
+    }).then(onfulfilled, onrejected);
   }
 }
 

@@ -4,7 +4,7 @@ import { resolveRemoteTarget } from "./remote-environment-policy.mjs";
 export function resolveRemoteStagingSmokeEnvironment(
   environment,
   manifest,
-  { expectedBaseUrl = undefined } = {},
+  { expectedBaseUrl = environment.STAGING_SMOKE_DEPLOYMENT_URL } = {},
 ) {
   const vercelTarget = resolveRemoteTarget(manifest, {
     environment: "staging",
@@ -37,12 +37,11 @@ export function resolveRemoteStagingSmokeEnvironment(
       "The Vercel staging URL must be registered for remote smoke.",
     );
   }
-  const approvedBaseUrl = new URL(expectedBaseUrl ?? vercelTarget.siteUrl);
+  const approvedBaseUrl = parseUrl(expectedBaseUrl ?? vercelTarget.siteUrl);
   if (
     baseUrl.protocol !== "https:" ||
-    baseUrl.hostname !== approvedBaseUrl.hostname ||
-    baseUrl.username ||
-    baseUrl.password
+    !baseUrl.hostname.endsWith(".vercel.app") ||
+    baseUrl.href !== new URL("/", approvedBaseUrl).href
   ) {
     throw new Error(
       "E2E_BASE_URL must use the approved HTTPS Vercel staging hostname.",

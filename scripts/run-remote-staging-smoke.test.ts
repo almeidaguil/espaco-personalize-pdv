@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 
 import manifestFixture from "../config/remote-environments.json";
+import { runCliCommand } from "./run-cli-command.mjs";
 import { runManagedRemoteStagingSmoke } from "./run-remote-staging-smoke.mjs";
 
 const bypassSecret = "0123456789abcdef0123456789abcdef";
@@ -37,9 +38,12 @@ describe("runManagedRemoteStagingSmoke", () => {
     });
     expect(runCommand).toHaveBeenCalledTimes(1);
     expect(runCommand.mock.calls[0][1]).toEqual([
-      "run",
-      "test:e2e:staging-smoke:raw",
+      "node_modules/@playwright/test/cli.js",
+      "test",
+      "--config",
+      "playwright.remote-staging.config.ts",
     ]);
+    expect(runCommand.mock.calls[0][2].timeoutMs).toBe(450_000);
     expect(runCommand.mock.calls[0][2].environment).toMatchObject({
       VERCEL_AUTOMATION_BYPASS_SECRET: bypassSecret,
     });
@@ -72,7 +76,17 @@ describe("runManagedRemoteStagingSmoke", () => {
 
   test("binds the smoke to the immutable verified deployment", async () => {
     const protectionClient = createProtectionClient();
-    const runCommand = vi.fn().mockReturnValue(ok());
+    const runCommand = vi.fn(
+      (
+        command: string,
+        args: string[],
+        { environment }: { environment: Record<string, string> },
+      ) =>
+        runCliCommand(command, [...args, "--list"], {
+          environment: { ...process.env, ...environment },
+          timeoutMs: 15_000,
+        }),
+    );
 
     await expect(
       runManagedRemoteStagingSmoke({
@@ -103,6 +117,41 @@ describe("runManagedRemoteStagingSmoke", () => {
     expect(runCommand.mock.calls[0][2].environment.E2E_BASE_URL).toBe(
       deploymentUrl,
     );
+    expect(runCommand.mock.results[0].value?.stdout).toContain(
+      "remote-staging-chromium",
+    );
+  }, 20_000);
+
+  test("retains both failures when the smoke and bypass cleanup fail", async () => {
+    const protectionClient = createProtectionClient();
+    protectionClient.getProject
+      .mockReset()
+      .mockResolvedValueOnce({
+        ssoProtection: { deploymentType: "all_except_custom_domains" },
+      })
+      .mockResolvedValueOnce({
+        protectionBypass: { [bypassSecret]: { scope: "automation-bypass" } },
+        ssoProtection: { deploymentType: "all_except_custom_domains" },
+      })
+      .mockRejectedValueOnce(new Error("verification unavailable"));
+
+    await expect(
+      runManagedRemoteStagingSmoke({
+        args: executeArguments(),
+        environment: validEnvironment(),
+        manifest: manifestFixture,
+        protectionClient,
+        runCommand: vi.fn().mockReturnValue({ ...ok(), status: 1 }),
+        secretGenerator: () => bypassSecret,
+      }),
+    ).rejects.toMatchObject({
+      errors: [
+        expect.objectContaining({ message: "Remote staging smoke failed." }),
+        expect.objectContaining({
+          message: "Unable to verify Vercel protection cleanup.",
+        }),
+      ],
+    });
   });
 
   test("refuses to run when a bypass is already active", async () => {

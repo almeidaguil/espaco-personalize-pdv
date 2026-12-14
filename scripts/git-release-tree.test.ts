@@ -10,6 +10,10 @@ describe("readSupabaseReleaseTreeFromGit", () => {
       (_command: string, args: string[], options: { environment: object }) => {
         expect(options.environment).not.toHaveProperty("SUPABASE_DB_PASSWORD");
         expect(options.environment).not.toHaveProperty("VERCEL_TOKEN");
+        expect(options.environment).toHaveProperty(
+          "GIT_NO_REPLACE_OBJECTS",
+          "1",
+        );
         if (args[0] === "ls-tree") {
           return {
             status: 0,
